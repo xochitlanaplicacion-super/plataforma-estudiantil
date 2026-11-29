@@ -117,7 +117,7 @@ function EntregaRow({
   };
 
   const isAuto = ejercicioTipo !== 'actividad_descriptiva';
-  const isGame = ejercicioTipo === 'parkour_race' || ejercicioTipo === 'backrooms_scape' || ejercicioTipo === 'flying_cat';
+  const isGame = ejercicioTipo === 'parkour_race' || ejercicioTipo === 'backrooms_scape' || ejercicioTipo === 'flying_cat' || ejercicioTipo === 'snowboard_kids';
 
   if (isAuto) {
     return (
@@ -418,7 +418,7 @@ export function PanelEntregasProfesor({ ejercicios, materiaNombre, isGroupMode }
       hits: row.aciertos,
       total: row.total_preguntas,
       attempts: row.intentos,
-    })), { game: exercise.tipo === 'parkour_race' || exercise.tipo === 'backrooms_scape' || exercise.tipo === 'flying_cat' });
+    })), { game: exercise.tipo === 'parkour_race' || exercise.tipo === 'backrooms_scape' || exercise.tipo === 'flying_cat' || exercise.tipo === 'snowboard_kids' });
     downloadCsv(csv, `resultados-${exerciseFileName(exercise)}.csv`);
   };
 

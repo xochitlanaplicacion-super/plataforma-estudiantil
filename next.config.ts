@@ -6,6 +6,19 @@ const nextConfig: NextConfig = {
     '/api/classroom/squeak-and-destroy/play': ['./src/lib/games/squeak-and-destroy/template.html'],
     '/api/classroom/bobby-carrot/play': ['./src/lib/games/bobby-carrot/template.html'],
   },
+  async headers() {
+    return [
+      {
+        source: '/games/snowboard-kids/:path*',
+        headers: [
+          { key: 'Cross-Origin-Opener-Policy', value: 'same-origin' },
+          { key: 'Cross-Origin-Embedder-Policy', value: 'credentialless' },
+          { key: 'Cross-Origin-Resource-Policy', value: 'same-origin' },
+          { key: 'Document-Isolation-Policy', value: 'isolate-and-credentialless' },
+        ],
+      },
+    ];
+  },
   /* config options here */
   typescript: {
     ignoreBuildErrors: true,

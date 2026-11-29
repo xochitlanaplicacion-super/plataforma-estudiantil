@@ -6,6 +6,7 @@
 /games/parkour-race/dist
 /games/backrooms-scape/node_modules
 /games/backrooms-scape/dist
+/games/snowboard-kids-n64/
 /.pnp
 .pnp.*
 .yarn/*

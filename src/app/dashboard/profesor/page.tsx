@@ -126,6 +126,13 @@ import { BackroomsScapeEditor } from '@/components/activities/backrooms-scape/Ba
 import { createBackroomsScapeContent, normalizeBackroomsScapeContent, validateBackroomsScapeContent } from '@/lib/activities/backrooms-scape';
 import { FlyingCatEditor } from '@/components/activities/flying-cat/FlyingCatEditor';
 import { createFlyingCatContent, normalizeFlyingCatContent, validateFlyingCatContent } from '@/lib/activities/flying-cat';
+import { SnowboardKidsEditor } from '@/components/activities/snowboard-kids/SnowboardKidsEditor';
+import {
+  SNOWBOARD_KIDS_MAX_ITEMS,
+  createSnowboardKidsContent,
+  normalizeSnowboardKidsContent,
+  validateSnowboardKidsContent,
+} from '@/lib/activities/snowboard-kids';
 import {
   ACADEMIC_UPLOAD_MAX_MB,
   EDUCATIONAL_RESOURCE_ACCEPT,
@@ -140,6 +147,7 @@ const LOGO_FALLBACK = '/images/logo_placeholder.svg';
 // --- CONFIGURACIÓN DE PLANTILLAS ---
 const ACTIVITY_TEMPLATES = [
   { id: 'flying_cat', label: 'Flying Cat', icon: <Gamepad2 size={18} />, color: 'bg-orange-600', featured: true },
+  { id: 'snowboard_kids', label: 'Snowboard Kids', icon: <Gamepad2 size={18} />, color: 'bg-sky-600', featured: true },
   { id: 'parkour_race', label: 'Parkour Race', icon: <Gamepad2 size={18} />, color: 'bg-cyan-600', featured: true },
   { id: 'backrooms_scape', label: 'Backrooms Scape', icon: <Gamepad2 size={18} />, color: 'bg-amber-700', featured: true },
   { id: 'actividad_descriptiva', label: 'Actividad Descriptiva', icon: <FileSearch size={16} />, color: 'bg-slate-700' },
@@ -156,6 +164,7 @@ const ACTIVITY_TEMPLATES = [
 const initActivityContent = (type: string) => {
   switch(type) {
     case 'flying_cat': return createFlyingCatContent();
+    case 'snowboard_kids': return createSnowboardKidsContent();
     case 'parkour_race': return createParkourRaceContent();
     case 'backrooms_scape': return createBackroomsScapeContent();
     case 'actividad_descriptiva': return { fileUrl: '', fileName: '' };
@@ -391,6 +400,9 @@ const TemplateEditor = ({ type, content, updateContent, pagoIA }: { type: string
       } else if (type === 'flying_cat') {
         endpoint = '/api/exercises/generate-flying-cat';
         payload.numPreguntas = aiNumWords;
+      } else if (type === 'snowboard_kids') {
+        endpoint = '/api/exercises/generate-snowboard-kids';
+        payload.numPreguntas = Math.max(1, Math.min(SNOWBOARD_KIDS_MAX_ITEMS, aiNumWords));
       } else if (type === 'backrooms_scape') {
         endpoint = '/api/exercises/generate-backrooms-scape';
         payload.numPreguntas = aiNumWords;
@@ -436,6 +448,11 @@ const TemplateEditor = ({ type, content, updateContent, pagoIA }: { type: string
       } else if (type === 'flying_cat') {
         const generated = normalizeFlyingCatContent({ ...currentContent, items: data.items });
         const validation = validateFlyingCatContent(generated);
+        if (validation) throw new Error(validation);
+        applyContent(generated);
+      } else if (type === 'snowboard_kids') {
+        const generated = normalizeSnowboardKidsContent({ ...currentContent, items: data.items });
+        const validation = validateSnowboardKidsContent(generated);
         if (validation) throw new Error(validation);
         applyContent(generated);
       } else if (type === 'opcion_multiple' || type === 'parkour_race' || type === 'backrooms_scape' || type === 'verdadero_falso' || type === 'emparejamiento' || type === 'flashcards') {
@@ -501,6 +518,7 @@ const TemplateEditor = ({ type, content, updateContent, pagoIA }: { type: string
                     : type === 'parkour_race' ? 'Parkour Race IA'
                     : type === 'backrooms_scape' ? 'Backrooms Scape IA'
                     : type === 'flying_cat' ? 'Flying Cat IA'
+                    : type === 'snowboard_kids' ? 'Snowboard Kids IA'
                     : type === 'verdadero_falso' ? 'Verdadero/Falso IA'
                     : type === 'emparejamiento' ? 'Emparejamiento IA'
                     : type === 'completar_espacios' ? 'Completar Espacios IA'
@@ -523,7 +541,7 @@ const TemplateEditor = ({ type, content, updateContent, pagoIA }: { type: string
                 >
                   {type === 'crucigrama' ? 'N° de Palabras'
                     : type === 'flying_cat' ? 'N° de Definiciones'
-                    : type === 'opcion_multiple' || type === 'parkour_race' || type === 'backrooms_scape' ? 'N° de Preguntas'
+                    : type === 'opcion_multiple' || type === 'parkour_race' || type === 'backrooms_scape' || type === 'snowboard_kids' ? 'N° de Preguntas'
                     : type === 'verdadero_falso' ? 'N° de Enunciados'
                     : type === 'emparejamiento' ? 'N° de Pares'
                     : type === 'completar_espacios' ? 'N° de Palabras Clave'
@@ -533,9 +551,9 @@ const TemplateEditor = ({ type, content, updateContent, pagoIA }: { type: string
                 </label>
                 <Input 
                   type="number" 
-                  min={type === 'flying_cat' ? 1 : 2}
-                  max={20}
-                  value={aiNumWords}
+                  min={type === 'flying_cat' || type === 'snowboard_kids' ? 1 : 2}
+                  max={type === 'snowboard_kids' ? SNOWBOARD_KIDS_MAX_ITEMS : 20}
+                  value={type === 'snowboard_kids' ? Math.min(SNOWBOARD_KIDS_MAX_ITEMS, aiNumWords) : aiNumWords}
                   disabled={aiGenerating}
                   onChange={(e) => setAiNumWords(parseInt(e.target.value) || 5)}
                   className="h-12 bg-black/40 border-white/10 focus-visible:ring-1 text-white rounded-xl"
@@ -612,6 +630,10 @@ const TemplateEditor = ({ type, content, updateContent, pagoIA }: { type: string
 
   if (type === 'flying_cat') {
     return <FlyingCatEditor content={content} updateContent={updateContent} aiControls={<>{renderAiButton()}{renderAiModal()}</>} />;
+  }
+
+  if (type === 'snowboard_kids') {
+    return <SnowboardKidsEditor content={content} updateContent={updateContent} aiControls={<>{renderAiButton()}{renderAiModal()}</>} />;
   }
 
   if (type === 'parkour_race') {
@@ -1576,6 +1598,15 @@ export default function ProfesorDashboard() {
           }
           d.contenido = flyingCatContent;
         }
+        if (d.tipo === 'snowboard_kids') {
+          const snowboardContent = normalizeSnowboardKidsContent(d.contenido);
+          const validationError = validateSnowboardKidsContent(snowboardContent);
+          if (validationError) {
+            toast({ variant: 'destructive', title: 'Snowboard Kids incompleto', description: validationError });
+            return;
+          }
+          d.contenido = snowboardContent;
+        }
         if (d.tipo === 'parkour_race') {
           const parkourContent = normalizeParkourRaceContent(d.contenido);
           const validationError = validateParkourRaceContent(parkourContent);
@@ -2328,8 +2359,8 @@ export default function ProfesorDashboard() {
         </Tabs>
       )}
 
-      {/* Preserve editor data while the fullscreen flight owns focus and touch input. */}
-      <Dialog open={dialog.open && previewActivity?.tipo !== 'flying_cat'} onOpenChange={o => {
+      {/* Preserve editor data while the fullscreen game owns focus and touch input. */}
+      <Dialog open={dialog.open && previewActivity?.tipo !== 'flying_cat' && previewActivity?.tipo !== 'snowboard_kids'} onOpenChange={o => {
         if (!saveGate.isLocked()) setDialog({ ...dialog, open: o });
       }}>
         <DialogContent className={cn("w-[95vw] max-h-[90vh] flex flex-col p-0 rounded-[32px] overflow-hidden", dialog.type === 'ejercicio' ? 'max-w-4xl' : 'max-w-xl')}>

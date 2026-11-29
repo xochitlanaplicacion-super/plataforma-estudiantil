@@ -50,7 +50,7 @@ export default async function RealizarEjercicioPage({ params }: { params: Promis
     entregaExistente = entrega;
   }
 
-  const leaderboard = ['parkour_race', 'backrooms_scape'].includes(ejercicio.tipo || '')
+  const leaderboard = ['parkour_race', 'backrooms_scape', 'snowboard_kids'].includes(ejercicio.tipo || '')
     ? await getGameLeaderboard(ejercicio.id)
     : null;
 

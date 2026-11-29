@@ -44,7 +44,7 @@ async function loadGameLeaderboard(
     .eq('id', ejercicioId)
     .eq('tenant_id', tenantId)
     .maybeSingle();
-  if (!exercise || !['parkour_race', 'backrooms_scape'].includes(exercise.tipo || '')) return null;
+  if (!exercise || !['parkour_race', 'backrooms_scape', 'snowboard_kids'].includes(exercise.tipo || '')) return null;
 
   const { data: students, error: studentsError } = await admin
     .from('profiles')

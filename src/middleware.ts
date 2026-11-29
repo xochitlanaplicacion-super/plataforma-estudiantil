@@ -8,6 +8,6 @@ export async function middleware(request: NextRequest) {
 
 export const config = {
   matcher: [
-    '/((?!_next/static|_next/image|favicon.ico|games/|preregistro|acerca-de-nosotros|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
+    '/((?!_next/static|_next/image|favicon.ico|games/|api/games/snowboard-kids/rom|preregistro|acerca-de-nosotros|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
   ],
 };

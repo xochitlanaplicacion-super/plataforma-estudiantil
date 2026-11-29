@@ -14,6 +14,7 @@ import { EntregaAlumno } from './EntregaAlumno';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { ParkourRaceFrame } from '@/components/activities/parkour-race/ParkourRaceFrame';
 import { BackroomsScapeFrame } from '@/components/activities/backrooms-scape/BackroomsScapeFrame';
+import { SnowboardKidsFrame } from '@/components/activities/snowboard-kids/SnowboardKidsFrame';
 import dynamic from 'next/dynamic';
 import type { GameLeaderboard } from '@/lib/game-leaderboard';
 import { gameAttemptDetails } from '@/lib/academic/game-attempt-details';
@@ -304,9 +305,9 @@ export const ActivityPreview = ({ exercise, onClose, onComplete, entregaExistent
   const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
   const content = useMemo(() => {
-    if (exercise.tipo === 'flying_cat' && typeof exercise.contenido === 'string') {
+    if ((exercise.tipo === 'flying_cat' || exercise.tipo === 'snowboard_kids') && typeof exercise.contenido === 'string') {
       try { return JSON.parse(exercise.contenido || '{}'); }
-      catch { return {}; } // Let Flying Cat show its validation alert, not crash the page.
+      catch { return {}; } // Let game components show their validation alert, not crash the page.
     }
     return typeof exercise.contenido === 'string' ? JSON.parse(exercise.contenido || '{}') : exercise.contenido;
   }, [exercise]);
@@ -703,6 +704,30 @@ export const ActivityPreview = ({ exercise, onClose, onComplete, entregaExistent
                 codigo_mapa: result.seedCode,
               }, result.answers, result.answersTruncated));
               return completion && 'practice' in completion ? null : completion;
+            } : undefined}
+          />
+        </div>
+      );
+    }
+
+    if (exercise.tipo === 'snowboard_kids') {
+      return (
+        <div className="h-full min-h-0 w-full overflow-hidden bg-[#0A1628]">
+          <SnowboardKidsFrame
+            exercise={exercise}
+            leaderboard={gameLeaderboard}
+            onClose={onClose}
+            onComplete={onComplete ? async (result) => {
+              return onComplete(result.hits, result.total, gameAttemptDetails('snowboard_kids', {
+                intentos_incorrectos: result.wrongAttempts,
+                tiempo_segundos: result.time,
+                caidas: result.falls,
+                cajas_recogidas: result.boxesCollected,
+                vueltas: result.lapsCompleted,
+                posicion_meta: result.placement,
+                puntos_juego: result.score,
+                motor: result.engineMode,
+              }, result.answers, result.answersTruncated));
             } : undefined}
           />
         </div>
@@ -1236,7 +1261,7 @@ export const ActivityPreview = ({ exercise, onClose, onComplete, entregaExistent
     return <FlyingCatViewport>{renderContent()}</FlyingCatViewport>;
   }
 
-  if (exercise.tipo === 'parkour_race' || exercise.tipo === 'backrooms_scape') {
+  if (exercise.tipo === 'parkour_race' || exercise.tipo === 'backrooms_scape' || exercise.tipo === 'snowboard_kids') {
     return (
       <div className="fixed inset-0 z-[100] flex h-[100dvh] flex-col overflow-hidden bg-slate-950">
         <header className="flex shrink-0 items-center justify-between gap-3 border-b border-white/15 px-3 py-2 text-white" style={{ paddingTop: 'max(8px, env(safe-area-inset-top))' }}>

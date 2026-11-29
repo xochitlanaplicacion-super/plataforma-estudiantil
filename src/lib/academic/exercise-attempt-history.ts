@@ -1,7 +1,12 @@
-export type GameType = 'parkour_race' | 'backrooms_scape' | 'flying_cat';
+export type GameType = 'parkour_race' | 'backrooms_scape' | 'flying_cat' | 'snowboard_kids';
 
 export function gameTypeLabel(type: GameType): string {
-  return { parkour_race: 'Parkour Race', backrooms_scape: 'Backrooms Scape', flying_cat: 'Flying Cat' }[type];
+  return {
+    parkour_race: 'Parkour Race',
+    backrooms_scape: 'Backrooms Scape',
+    flying_cat: 'Flying Cat',
+    snowboard_kids: 'Snowboard Kids',
+  }[type];
 }
 
 export interface AttemptAnswer {
@@ -60,7 +65,7 @@ function text(value: unknown): string | null {
 
 function gameMetrics(value: unknown): GameAttemptMetrics | null {
   const item = object(value);
-  if (!item || (item.tipo !== 'parkour_race' && item.tipo !== 'backrooms_scape' && item.tipo !== 'flying_cat')) return null;
+  if (!item || (item.tipo !== 'parkour_race' && item.tipo !== 'backrooms_scape' && item.tipo !== 'flying_cat' && item.tipo !== 'snowboard_kids')) return null;
   return {
     type: item.tipo,
     wrongAttempts: finite(item.intentos_incorrectos),

@@ -42,6 +42,7 @@ export default function ClientStudentPlayer({
   const [leaderboard, setLeaderboard] = useState<GameLeaderboard | null>(initialLeaderboard || null);
   const flyingAttemptKey = useRef<string | null>(null);
 
+  const idempotentGame = exercise.tipo === 'flying_cat' || exercise.tipo === 'snowboard_kids';
   const handleComplete = async (score: number, total: number, detallesErrores?: any[]) => {
     if (hasProcessed) return leaderboard;
     try {
@@ -49,8 +50,8 @@ export default function ClientStudentPlayer({
       setSaving(true);
       const percentage = (score / total) * 100;
       
-      if (exercise.tipo === 'flying_cat') flyingAttemptKey.current ??= crypto.randomUUID();
-      const res = exercise.tipo === 'flying_cat'
+      if (idempotentGame) flyingAttemptKey.current ??= crypto.randomUUID();
+      const res = idempotentGame
         ? await saveExerciseResult(exercise.id, score, total, percentage, detallesErrores, flyingAttemptKey.current!)
         : await saveExerciseResult(exercise.id, score, total, percentage, detallesErrores);
       
@@ -61,21 +62,20 @@ export default function ClientStudentPlayer({
           variant: "destructive"
         });
         setHasProcessed(false);
-        // Flying Cat has an explicit save/retry screen. Returning null here
-        // would incorrectly tell it that the grade was saved successfully.
-        if (exercise.tipo === 'flying_cat') throw new Error(res.error);
+        // Games with explicit retry screens need an error rejection rather than null.
+        if (idempotentGame) throw new Error(res.error);
         return leaderboard;
       } else if (res.isExpired) {
         toast({
           title: 'Ejercicio de práctica',
           description: res.message,
         });
-        if (exercise.tipo === 'flying_cat') return {
+        if (idempotentGame) return {
           practice: true as const,
-          message: res.message || 'Actividad vencida: el vuelo fue de práctica y no se guardó una calificación.',
+          message: res.message || 'Actividad vencida: el intento fue de práctica y no se guardó una calificación.',
         };
-      } else if (res.isLocked && exercise.tipo === 'flying_cat') {
-        const message = 'La actividad ya estaba completada y su calificación está bloqueada. Este vuelo es de práctica y no guardó un nuevo intento.';
+      } else if (res.isLocked && idempotentGame) {
+        const message = 'La actividad ya estaba completada y su calificación está bloqueada. Esta partida es de práctica y no guardó un nuevo intento.';
         toast({ title: 'Calificación conservada', description: message });
         return { practice: true as const, message };
       } else if (res.data) {
@@ -94,7 +94,7 @@ export default function ClientStudentPlayer({
     } catch (e) {
       console.error(e);
       setHasProcessed(false);
-      if (exercise.tipo === 'flying_cat') {
+      if (idempotentGame) {
         throw e instanceof Error ? e : new Error('No se pudo guardar la calificación. Intenta de nuevo.');
       }
       return leaderboard;

@@ -18,7 +18,9 @@ export function gameAttemptDetails(
   // Flying Cat definitions can be long; keep them intact in the evidence while
   // retaining the shared 64 KiB budget for retries and legacy-game defaults.
   const { details, omitted } = normalizeGameAnswerDetails(answers,
-    gameType === 'flying_cat' ? { maxPromptCharacters: 1600 } : undefined);
+    gameType === 'flying_cat' ? { maxPromptCharacters: 1600 }
+      : gameType === 'snowboard_kids' ? { maxPromptCharacters: 1200 }
+        : undefined);
   return [{
     ...metrics,
     tipo: gameType,

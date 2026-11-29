@@ -1,4 +1,4 @@
-export type RankedGameType = 'parkour_race' | 'backrooms_scape';
+export type RankedGameType = 'parkour_race' | 'backrooms_scape' | 'snowboard_kids';
 
 export interface GameLeaderboardEntry {
   name: string;
@@ -67,7 +67,7 @@ export function buildGameLeaderboard(
       if (!details) continue;
       const hits = Math.max(0, Math.round(finite(attempt.aciertos)));
       const total = Math.max(1, Math.round(finite(attempt.total_preguntas, 1)));
-      const penaltiesKey = gameType === 'parkour_race' ? 'caidas' : 'capturas';
+      const penaltiesKey = gameType === 'backrooms_scape' ? 'capturas' : 'caidas';
       const rawTime = Number(details.tiempo_segundos);
       const rawScore = Number(details.puntos_juego);
       const rawPenalties = Number(details[penaltiesKey]);
@@ -77,7 +77,9 @@ export function buildGameLeaderboard(
       // El navegador ejecuta el juego, pero una cifra imposible no debe llegar al ranking.
       const maximumScore = gameType === 'parkour_race'
         ? total * 100 + 500
-        : Math.floor(rawTime) * 2 + total * 100 + (25 * total * (total - 1)) / 2 + 600;
+        : gameType === 'snowboard_kids'
+          ? total * 100 + 800
+          : Math.floor(rawTime) * 2 + total * 100 + (25 * total * (total - 1)) / 2 + 600;
       if (rawScore > maximumScore) continue;
       const time = rawTime;
       const score = Math.round(rawScore);

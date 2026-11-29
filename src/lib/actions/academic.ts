@@ -10,6 +10,7 @@ import { selectPublishedEvaluationSchemes } from '@/lib/academic/exercise-evalua
 import { endOfTenantCalendarDayIso } from '@/lib/service-countdown';
 import { UNWEIGHTED_PLATFORM_CRITERION_ID, UNWEIGHTED_PLATFORM_CRITERION_NAME } from '@/lib/academic/platform-category';
 import { normalizeFlyingCatContent, validateFlyingCatContent } from '@/lib/activities/flying-cat';
+import { normalizeSnowboardKidsContent, validateSnowboardKidsContent } from '@/lib/activities/snowboard-kids';
 
 const prepareForUpsert = (data: any) => {
   const cleanData = { ...data };
@@ -628,6 +629,16 @@ export async function upsertEjercicio(ejercicio: any, isSyncCreation: boolean = 
     // The existing upsert helper accepts serialized content; retain the schema,
     // not arbitrary extra fields from an imported JSON document.
     ejercicio = { ...ejercicio, contenido: JSON.stringify(normalizeFlyingCatContent(rawContent)) };
+  }
+  if (ejercicio.tipo === 'snowboard_kids') {
+    let rawContent: unknown = ejercicio.contenido;
+    if (typeof rawContent === 'string') {
+      try { rawContent = JSON.parse(rawContent); }
+      catch { return { data: null, error: new Error('El contenido de Snowboard Kids no es JSON válido.') }; }
+    }
+    const validationError = validateSnowboardKidsContent(rawContent);
+    if (validationError) return { data: null, error: new Error(validationError) };
+    ejercicio = { ...ejercicio, contenido: JSON.stringify(normalizeSnowboardKidsContent(rawContent)) };
   }
   const evaluationSelections = Array.isArray(ejercicio.evaluationLinks)
     ? ejercicio.evaluationLinks as ExerciseEvaluationSelection[]

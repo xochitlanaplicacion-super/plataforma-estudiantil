@@ -13,7 +13,7 @@ export interface GameLeaderboardEntry {
 }
 
 export interface GameLeaderboard {
-  gameType: 'parkour_race' | 'backrooms_scape';
+  gameType: 'parkour_race' | 'backrooms_scape' | 'snowboard_kids';
   entries: GameLeaderboardEntry[];
   participantCount: number;
   generatedAt: string;
@@ -22,7 +22,7 @@ export interface GameLeaderboard {
 export function isGameLeaderboard(value: unknown): value is GameLeaderboard {
   if (!value || typeof value !== 'object') return false;
   const source = value as Record<string, unknown>;
-  return (source.gameType === 'parkour_race' || source.gameType === 'backrooms_scape')
+  return (source.gameType === 'parkour_race' || source.gameType === 'backrooms_scape' || source.gameType === 'snowboard_kids')
     && Array.isArray(source.entries)
     && source.entries.length <= 200;
 }
