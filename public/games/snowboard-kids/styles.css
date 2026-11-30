@@ -875,6 +875,9 @@ dialog::backdrop {
 }
 
 .webgl-race-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   padding: 5px 12px;
   border-radius: 999px;
   background: rgba(11, 22, 42, 0.78);
@@ -883,6 +886,14 @@ dialog::backdrop {
   font-size: 12px;
   font-weight: 700;
   color: #f8fafc;
+}
+
+.webgl-hud-icon {
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  image-rendering: pixelated;
+  flex: none;
 }
 
 .webgl-slot-shot {
@@ -1154,6 +1165,17 @@ dialog::backdrop {
   height: 18px;
   border-radius: 50%;
   border: 2px solid rgba(255, 255, 255, 0.75);
+  flex: none;
+}
+
+.setup-portrait-thumb {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.7);
+  background: rgba(15, 23, 42, 0.85);
+  object-fit: contain;
+  image-rendering: pixelated;
   flex: none;
 }
 

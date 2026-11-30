@@ -1,4 +1,9 @@
 import * as THREE from '/games/snowboard-kids/vendor/three.module.js';
+import {
+  buildN64CourseVisuals,
+  buildN64RiderVisual,
+  buildN64CollectiblesFactory,
+} from '/games/snowboard-kids/n64-scene-builder.js';
 
 const TAU = Math.PI * 2;
 const UP = new THREE.Vector3(0, 1, 0);
@@ -1121,6 +1126,8 @@ export async function mountSnowboardKidsWebGL({
   courseDoc,
   character,
   board,
+  n64Loader = null,
+  n64Layout = null,
   pausedAtSetup = false,
   onProgress,
   onHudUpdate,
@@ -1132,97 +1139,154 @@ export async function mountSnowboardKidsWebGL({
     || canvas.getContext('webgl', { antialias: true, powerPreference: 'high-performance' });
   if (!gl) throw new Error('Este navegador no pudo crear un contexto gráfico WebGL.');
 
+  const useN64Original = Boolean(n64Loader && n64Layout && n64Layout.courses?.[courseDoc.key]);
+  const n64TexCache = new Map();
   const audio = new ArcadeAudioSynth();
 
-  onProgress(0.28, `Inicializando pista 3D ${courseDoc.name}…`);
+  onProgress(0.28, useN64Original ? `Extrayendo pista N64 ${courseDoc.name}…` : `Inicializando pista 3D ${courseDoc.name}…`);
   await nextFrame();
 
   const renderer = new THREE.WebGLRenderer({ canvas, context: gl, antialias: true, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
   renderer.setSize(canvas.clientWidth || window.innerWidth, canvas.clientHeight || window.innerHeight, false);
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.06;
+  renderer.toneMapping = useN64Original ? THREE.NoToneMapping : THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = useN64Original ? 1.0 : 1.06;
   renderer.shadowMap.enabled = false;
 
   const scene = new THREE.Scene();
   const theme = courseDoc.theme || {};
   scene.background = new THREE.Color(theme.skyTop || '#38bdf8');
-  scene.fog = new THREE.FogExp2(theme.fogColor || '#bae6fd', theme.fogDensity || 0.0014);
+  scene.fog = useN64Original
+    ? new THREE.FogExp2(theme.fogColor || '#bae6fd', (theme.fogDensity || 0.0014) * 0.72)
+    : new THREE.FogExp2(theme.fogColor || '#bae6fd', theme.fogDensity || 0.0014);
 
   const camera = new THREE.PerspectiveCamera(
     62,
     Math.max(1, canvas.clientWidth || window.innerWidth) / Math.max(1, canvas.clientHeight || window.innerHeight),
     0.25,
-    780,
+    useN64Original ? 1600 : 780,
   );
 
   const maxAniso = renderer.capabilities.getMaxAnisotropy?.() || 4;
-  const tex = await generateBiomeTextures(courseDoc, maxAniso, onProgress);
+  const tex = useN64Original ? { boxRed: null, boxBlue: null, road: null, bankWall: null, skyDome: null, wood: null, boostPad: null, finishBanner: null } : await generateBiomeTextures(courseDoc, maxAniso, onProgress);
 
-  const skyDome = new THREE.Mesh(
-    new THREE.SphereGeometry(620, 18, 12),
-    new THREE.MeshBasicMaterial({ map: tex.skyDome, side: THREE.BackSide, fog: false }),
-  );
-  scene.add(skyDome);
+  let skyDome = null;
+  let n64CourseVisuals = null;
+  let n64Collectibles = null;
 
-  const hemiLight = new THREE.HemisphereLight(theme.skyBottom || 0xdbeafe, theme.bankColor || 0x475569, 1.05);
-  scene.add(hemiLight);
-
-  const sunLight = new THREE.DirectionalLight(0xfffbeb, 1.35);
-  sunLight.position.set(120, 220, 90);
-  scene.add(sunLight);
-
-  onProgress(0.68, 'Construyendo elevación real N64 y bordes de pista…');
+  onProgress(0.62, useN64Original ? 'Decodificando geometría y texturas originales N64…' : 'Construyendo elevación real N64 y bordes de pista…');
   await nextFrame();
 
   const world = buildSpatialCourseMeshAndSolver(courseDoc, tex);
-  scene.add(world.roadMesh, world.wallMesh);
 
-  const scenery = buildBiomeScenery(scene, courseDoc, tex);
+  let scenery;
+  if (useN64Original) {
+    n64CourseVisuals = buildN64CourseVisuals(scene, n64Loader, n64Layout, courseDoc.key, courseDoc, n64TexCache);
+    n64Collectibles = buildN64CollectiblesFactory(n64Loader, n64Layout);
+    window.__SBK_N64_UI_ICONS__ = n64Collectibles.getHudIconUrls();
+
+    // Partículas sutiles de nieve sólo en pistas nevadas N64
+    const snowCount = ['rookie_mountain', 'big_snowman', 'silver_mountain'].includes(courseDoc.key) ? 180 : 0;
+    const snowPos = new Float32Array(Math.max(1, snowCount) * 3);
+    for (let i = 0; i < snowCount; i += 1) {
+      snowPos[i * 3] = (Math.random() - 0.5) * 80;
+      snowPos[i * 3 + 1] = Math.random() * 36;
+      snowPos[i * 3 + 2] = (Math.random() - 0.5) * 80;
+    }
+    const snowGeo = new THREE.BufferGeometry();
+    snowGeo.setAttribute('position', new THREE.BufferAttribute(snowPos, 3));
+    const snowField = new THREE.Points(
+      snowGeo,
+      new THREE.PointsMaterial({ size: 0.42, color: 0xffffff, transparent: true, opacity: 0.72, depthWrite: false }),
+    );
+    snowField.visible = snowCount > 0;
+    if (snowCount > 0) scene.add(snowField);
+    scenery = { boostPads: [], snowField, snowPos, snowCount, animatedProps: [] };
+  } else {
+    skyDome = new THREE.Mesh(
+      new THREE.SphereGeometry(620, 18, 12),
+      new THREE.MeshBasicMaterial({ map: tex.skyDome, side: THREE.BackSide, fog: false }),
+    );
+    scene.add(skyDome);
+
+    const hemiLight = new THREE.HemisphereLight(theme.skyBottom || 0xdbeafe, theme.bankColor || 0x475569, 1.05);
+    scene.add(hemiLight);
+
+    const sunLight = new THREE.DirectionalLight(0xfffbeb, 1.35);
+    sunLight.position.set(120, 220, 90);
+    scene.add(sunLight);
+
+    scene.add(world.roadMesh, world.wallMesh);
+    scenery = buildBiomeScenery(scene, courseDoc, tex);
+  }
 
   // Cajas educativas reales desde PICKUP_INDICES / courseDoc.pickups
-  onProgress(0.84, 'Colocando cajas educativas, monedas y corredores…');
+  onProgress(0.82, 'Colocando cajas educativas, monedas y corredores N64…');
   await nextFrame();
 
-  const boxGeo = new THREE.BoxGeometry(2.05, 2.05, 2.05);
-  const redBoxMat = new THREE.MeshStandardMaterial({ map: tex.boxRed, roughness: 0.25, emissive: 0x991b1b, emissiveIntensity: 0.32 });
-  const blueBoxMat = new THREE.MeshStandardMaterial({ map: tex.boxBlue, roughness: 0.25, emissive: 0x075985, emissiveIntensity: 0.32 });
+  const boxGeo = useN64Original ? null : new THREE.BoxGeometry(2.05, 2.05, 2.05);
+  const redBoxMat = useN64Original ? null : new THREE.MeshStandardMaterial({ map: tex.boxRed, roughness: 0.25, emissive: 0x991b1b, emissiveIntensity: 0.32 });
+  const blueBoxMat = useN64Original ? null : new THREE.MeshStandardMaterial({ map: tex.boxBlue, roughness: 0.25, emissive: 0x075985, emissiveIntensity: 0.32 });
 
   const itemBoxes = courseDoc.pickups.map((p, idx) => {
     const gnd = world.sampleGround(p.x, p.z, p.sec);
     const yBase = (gnd ? gnd.y : p.y) + 1.35;
-    const mesh = new THREE.Mesh(boxGeo, p.v === 0 ? redBoxMat : blueBoxMat);
+    const mesh = useN64Original
+      ? n64Collectibles.createBoxMesh(p.v)
+      : new THREE.Mesh(boxGeo, p.v === 0 ? redBoxMat : blueBoxMat);
     mesh.position.set(p.x, yBase, p.z);
     scene.add(mesh);
     return { id: idx, x: p.x, y: yBase, z: p.z, variant: p.v, sec: p.sec, s: p.s, mesh, cooldown: 0 };
   });
 
   // Monedas coleccionables reales
-  const coinGeo = new THREE.CylinderGeometry(0.65, 0.65, 0.16, 12);
-  coinGeo.rotateX(Math.PI / 2);
-  const coinMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, emissive: 0xca8a04, emissiveIntensity: 0.3, roughness: 0.25, metalness: 0.6 });
+  const coinGeo = useN64Original ? null : new THREE.CylinderGeometry(0.65, 0.65, 0.16, 12);
+  if (coinGeo) coinGeo.rotateX(Math.PI / 2);
+  const coinMat = useN64Original ? null : new THREE.MeshStandardMaterial({ color: 0xfacc15, emissive: 0xca8a04, emissiveIntensity: 0.3, roughness: 0.25, metalness: 0.6 });
   const coins = (courseDoc.coins || []).map(([cx, cy, cz]) => {
     const gnd = world.sampleGround(cx, cz, -1);
     const yPos = (gnd ? gnd.y : cy) + 1.05;
-    const mesh = new THREE.Mesh(coinGeo, coinMat);
+    const mesh = useN64Original
+      ? n64Collectibles.createCoinSprite()
+      : new THREE.Mesh(coinGeo, coinMat);
     mesh.position.set(cx, yPos, cz);
     scene.add(mesh);
     return { x: cx, y: yPos, z: cz, mesh, cooldown: 0 };
   });
 
-  // Corredores: Jugador 0 usa personaje y tabla elegidos; Rivales 1..3 usan otros personajes y tablas del roster
+  // Corredores: Jugador 0 usa personaje y tabla elegidos; Rivales 1..3 usan alineación real del circuito
   const allChars = roster?.characters || [character];
   const allBoards = roster?.boards || [board];
   let activeCharacter = character || allChars[0];
   let activeBoard = board || allBoards[1] || allBoards[0];
 
-  const rivalChars = allChars.filter((c) => c.id !== activeCharacter.id);
+  function resolveBoardTexIdx(charId, boardId) {
+    if (boardId < 9) {
+      return boardId < 3 && charId < 5 ? charId : boardId % 14;
+    }
+    return 0;
+  }
+
+  function createRacerVisualFor(ch, bd, slotIdx) {
+    if (useN64Original) {
+      return buildN64RiderVisual(ch.id, bd.id, resolveBoardTexIdx(ch.id, bd.id), n64Loader, n64Layout, n64TexCache);
+    }
+    return buildRiderMesh(ch, bd);
+  }
+
+  const n64Opps = n64Layout?.courses?.[courseDoc.key]?.opponents || [];
+  const rivalPool = n64Opps
+    .map((id) => allChars.find((c) => c.id === id))
+    .filter((c) => c && c.id !== activeCharacter.id);
+  const fallbackRivals = allChars.filter((c) => c.id !== activeCharacter.id && !rivalPool.includes(c));
+  const orderedRivals = [...rivalPool, ...fallbackRivals];
+
   const riders = [];
   for (let index = 0; index < 4; index += 1) {
     const isCpu = index > 0;
-    const ch = isCpu ? rivalChars[(index - 1) % rivalChars.length] || allChars[index % allChars.length] : activeCharacter;
+    const ch = isCpu ? orderedRivals[(index - 1) % Math.max(1, orderedRivals.length)] || allChars[index % allChars.length] : activeCharacter;
     const bd = isCpu ? allBoards[(index * 2 + 1) % allBoards.length] : activeBoard;
-    const visual = buildRiderMesh(ch, bd);
+    const visual = createRacerVisualFor(ch, bd, index);
     scene.add(visual.root);
     riders.push({
       index,
@@ -1328,36 +1392,44 @@ export async function mountSnowboardKidsWebGL({
   }
 
   function syncRiderWorldTransform(r) {
-    r.visual.root.position.set(r.x, r.y + r.yOffset + 0.08, r.z);
+    r.visual.root.position.set(r.x, r.y + r.yOffset + 0.06, r.z);
     r.visual.root.rotation.set(0, r.yaw, 0);
     if (r.spinTimer > 0) {
       r.visual.leanPivot.rotation.set(0, r.spinTimer * 14, 0);
     } else {
       r.visual.leanPivot.rotation.set(-r.vy * 0.015, 0, r.lean * 0.44);
     }
+    r.visual.updatePose?.(r, raceElapsed);
     r.visual.fanGlow.visible = r.boostTimer > 0;
     r.visual.setGhost(r.ghostTimer > 0);
   }
 
   function updateCamera(dt, snap = false, orbitAngle = 0) {
     const p0 = riders[0];
-    skyDome.position.set(p0.x, p0.y, p0.z);
     if (setupPaused) {
-      const dist = 6.2;
+      const dist = 5.4;
       const desiredPos = new THREE.Vector3(
         p0.x + Math.sin(p0.yaw + orbitAngle) * dist,
-        p0.y + 3.0,
+        p0.y + 2.5,
         p0.z + Math.cos(p0.yaw + orbitAngle) * dist,
       );
+      const setupGnd = world.sampleGround(desiredPos.x, desiredPos.z, p0.sectorIdx);
+      if (setupGnd && desiredPos.y < setupGnd.y + 1.8) desiredPos.y = setupGnd.y + 1.8;
       camera.position.copy(desiredPos);
-      camera.lookAt(p0.x, p0.y + 1.2, p0.z);
+      camera.lookAt(p0.x, p0.y + 1.0, p0.z);
+      n64CourseVisuals?.updateBackdrop(camera.position);
+      if (skyDome) skyDome.position.copy(camera.position);
       return;
     }
 
     const fx = Math.sin(p0.yaw);
     const fz = Math.cos(p0.yaw);
-    const desiredPos = new THREE.Vector3(p0.x - fx * 9.8, p0.y + 4.9 + p0.yOffset * 0.3, p0.z - fz * 9.8);
-    const lookPos = new THREE.Vector3(p0.x + fx * 15, p0.y + 1.3 + p0.yOffset * 0.25, p0.z + fz * 15);
+    const desiredPos = new THREE.Vector3(p0.x - fx * 7.6, p0.y + 3.6 + p0.yOffset * 0.3, p0.z - fz * 7.6);
+    const camGround = world.sampleGround(desiredPos.x, desiredPos.z, p0.sectorIdx);
+    if (camGround && desiredPos.y < camGround.y + 2.15) {
+      desiredPos.y = camGround.y + 2.15;
+    }
+    const lookPos = new THREE.Vector3(p0.x + fx * 13.5, p0.y + 1.15 + p0.yOffset * 0.25, p0.z + fz * 13.5);
     if (snap) {
       camera.position.copy(desiredPos);
       camera.lookAt(lookPos);
@@ -1365,6 +1437,8 @@ export async function mountSnowboardKidsWebGL({
       camera.position.lerp(desiredPos, 1 - Math.exp(-dt * 9));
       camera.lookAt(lookPos);
     }
+    n64CourseVisuals?.updateBackdrop(camera.position);
+    if (skyDome) skyDome.position.copy(camera.position);
   }
 
   function spawnBombBlast(centerPos, casterIdx, assistOn) {
@@ -1424,10 +1498,12 @@ export async function mountSnowboardKidsWebGL({
     const fx = Math.sin(shooter.yaw);
     const fz = Math.cos(shooter.yaw);
     const color = shotType === 2 ? 0x111827 : shotType === 3 ? 0xfbbf24 : shotType === 4 ? 0x38bdf8 : shotType === 5 ? 0xef4444 : 0xe0f2fe;
-    const mesh = new THREE.Mesh(
-      shotType === 5 ? new THREE.ConeGeometry(0.45, 1.35, 8) : new THREE.SphereGeometry(0.55, 10, 8),
-      new THREE.MeshBasicMaterial({ color }),
-    );
+    const mesh = n64Collectibles
+      ? n64Collectibles.createShotSprite(shotType)
+      : new THREE.Mesh(
+          shotType === 5 ? new THREE.ConeGeometry(0.45, 1.35, 8) : new THREE.SphereGeometry(0.55, 10, 8),
+          new THREE.MeshBasicMaterial({ color }),
+        );
     mesh.position.set(shooter.x + fx * 1.8, shooter.y + 1.15, shooter.z + fz * 1.8);
     scene.add(mesh);
 
@@ -1468,7 +1544,9 @@ export async function mountSnowboardKidsWebGL({
     } else if (item === 5) {
       const fx = Math.sin(rider.yaw);
       const fz = Math.cos(rider.yaw);
-      const rockMesh = new THREE.Mesh(new THREE.DodecahedronGeometry(0.95, 0), new THREE.MeshLambertMaterial({ color: 0x64748b }));
+      const rockMesh = n64Collectibles
+        ? n64Collectibles.createRockSprite()
+        : new THREE.Mesh(new THREE.DodecahedronGeometry(0.95, 0), new THREE.MeshLambertMaterial({ color: 0x64748b }));
       rockMesh.position.set(rider.x - fx * 3.0, rider.y + 0.9, rider.z - fz * 3.0);
       scene.add(rockMesh);
       hazards.push({ mesh: rockMesh, x: rockMesh.position.x, z: rockMesh.position.z, ownerIdx: rider.index, assistOn, life: 9.0 });
@@ -1581,16 +1659,39 @@ export async function mountSnowboardKidsWebGL({
     sorted.forEach((r, idx) => { r.rank = idx + 1; });
   }
 
+  let lastHudShotKey = '';
+  let lastHudItemKey = '';
+  function renderHudSlot(el, label, iconUrl, cacheRef, setCache) {
+    if (!el) return;
+    const key = `${label}|${iconUrl || ''}`;
+    if (key === cacheRef) return;
+    setCache(key);
+    el.textContent = '';
+    if (iconUrl) {
+      const img = document.createElement('img');
+      img.className = 'webgl-hud-icon';
+      img.src = iconUrl;
+      img.alt = label;
+      el.appendChild(img);
+    }
+    el.appendChild(document.createTextNode(label));
+  }
+
   function updateWebglHud() {
     const p0 = riders[0];
+    const icons = window.__SBK_N64_UI_ICONS__;
     if (webglCourseEl) webglCourseEl.textContent = courseDoc.name;
     if (webglLapEl) webglLapEl.textContent = `Vuelta ${p0.lap}`;
     if (webglRankEl) webglRankEl.textContent = `${p0.rank}.º lugar`;
     if (webglShotEl) {
-      webglShotEl.textContent = p0.shotCount > 0 && p0.shotType > 0 ? `${SHOT_LABELS[p0.shotType] || 'Disparo'} ×${p0.shotCount}` : 'Sin disparo';
+      const hasShot = p0.shotCount > 0 && p0.shotType > 0;
+      const shotText = hasShot ? `${SHOT_LABELS[p0.shotType] || 'Disparo'} ×${p0.shotCount}` : 'Sin disparo';
+      renderHudSlot(webglShotEl, shotText, hasShot ? icons?.shots?.[p0.shotType] : '', lastHudShotKey, (k) => { lastHudShotKey = k; });
     }
     if (webglItemEl) {
-      webglItemEl.textContent = p0.itemType > 0 ? ITEM_LABELS[p0.itemType] || 'Ítem' : 'Sin ítem';
+      const hasItem = p0.itemType > 0;
+      const itemText = hasItem ? ITEM_LABELS[p0.itemType] || 'Ítem' : 'Sin ítem';
+      renderHudSlot(webglItemEl, itemText, hasItem ? icons?.items?.[p0.itemType] : '', lastHudItemKey, (k) => { lastHudItemKey = k; });
     }
   }
 
@@ -1680,6 +1781,7 @@ export async function mountSnowboardKidsWebGL({
     const settings = getSettings();
     const assistOn = settings.studentAssist;
     scenery.animatedProps.forEach((fn) => fn(dt));
+    n64CourseVisuals?.updateAnimated(dt, raceElapsed);
 
     if (setupPaused) {
       riders.forEach((r) => syncRiderWorldTransform(r));
@@ -1719,10 +1821,13 @@ export async function mountSnowboardKidsWebGL({
       }
     });
 
+    const coinTex = n64Collectibles?.updateCoinFrames(raceElapsed);
     coins.forEach((c) => {
       if (c.cooldown > 0) {
         c.cooldown = Math.max(0, c.cooldown - dt);
         c.mesh.visible = c.cooldown === 0;
+      } else if (coinTex && c.mesh.isSprite) {
+        c.mesh.material.map = coinTex;
       } else {
         c.mesh.rotation.y += dt * 3.1;
       }
@@ -2043,6 +2148,8 @@ export async function mountSnowboardKidsWebGL({
     window.__SBK_WEBGL_DEBUG__ = {
       active: true,
       engine: 'webgl',
+      n64GraphicsActive: useN64Original,
+      n64TextureCount: n64TexCache.size,
       courseKey: courseDoc.key,
       courseName: courseDoc.name,
       characterId: activeCharacter.id,
@@ -2181,7 +2288,7 @@ export async function mountSnowboardKidsWebGL({
       p0.character = activeCharacter;
       p0.board = activeBoard;
       const oldRoot = p0.visual.root;
-      const nextVisual = buildRiderMesh(activeCharacter, activeBoard);
+      const nextVisual = createRacerVisualFor(activeCharacter, activeBoard, 0);
       scene.remove(oldRoot);
       p0.visual.dispose?.();
       p0.visual = nextVisual;
@@ -2198,6 +2305,8 @@ export async function mountSnowboardKidsWebGL({
       if (webglHudEl) webglHudEl.hidden = true;
       if (minimapWrapEl) minimapWrapEl.hidden = true;
       riders.forEach((r) => r.visual.dispose?.());
+      n64TexCache.forEach((t) => t.dispose?.());
+      n64TexCache.clear();
       renderer.dispose();
     },
   };

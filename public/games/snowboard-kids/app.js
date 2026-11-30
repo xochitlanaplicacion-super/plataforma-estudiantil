@@ -84,6 +84,9 @@
   const isAppleMobile =
     /\b(iPad|iPhone|iPod)\b/i.test(navigator.userAgent) ||
     (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1);
+  const isAndroidMobile = /\bAndroid\b/i.test(navigator.userAgent);
+  const isLowMemDevice = typeof navigator.deviceMemory === 'number' && navigator.deviceMemory > 0 && navigator.deviceMemory < 6;
+  const preferOriginalWebGL = isAppleMobile || isAndroidMobile || isLowMemDevice;
   const urlEnginePref = new URLSearchParams(window.location.search).get('engine');
   let touchOverlayVisible = hasTouchInput;
   let shaderTimer = null;
@@ -93,6 +96,8 @@
   let webglHandle = null;
   let webglModule = null;
   let rosterData = null;
+  let n64LayoutData = null;
+  let n64AssetLoader = null;
   const courseDocCache = new Map();
   let mountedCourseKey = null;
   let userManualCoursePick = false;
@@ -1002,11 +1007,16 @@
   // Pre-carga automática de ROM alojada de forma privada en el servidor escolar (sin pedir .z64/.zip al alumno)
   let autoRomInFlight = false;
   async function loadPrivateRomBuffer({ onBytes } = {}) {
+    if (prefetchedRomBuffer) {
+      onBytes?.(prefetchedRomBuffer.byteLength, prefetchedRomBuffer.byteLength);
+      return prefetchedRomBuffer;
+    }
     const res = await fetch('/api/games/snowboard-kids/rom', { credentials: 'same-origin', redirect: 'error' });
     const contentType = (res.headers.get('content-type') || '').toLowerCase();
     if (!res.ok || res.redirected) {
       return null;
     }
+    const ROM_CACHE_KEY = '/games/snowboard-kids/__auth_rom_z64_v1.bin';
     if (contentType.includes('application/octet-stream')) {
       const total = Number(res.headers.get('content-length')) || 8388608;
       if (!res.body || typeof res.body.getReader !== 'function') {
@@ -1032,6 +1042,7 @@
         merged.set(c, off);
         off += c.byteLength;
       }
+      prefetchedRomBuffer = merged.buffer;
       return merged.buffer;
     }
     if (contentType.includes('application/json')) {
@@ -1040,11 +1051,37 @@
       if (!/^https?:\/\//i.test(signedUrl)) {
         return null;
       }
-      return fetchCachedStream(signedUrl, {
+      if ('caches' in window) {
+        try {
+          const cache = await caches.open('sbk-rom-v1');
+          const hit = await cache.match(ROM_CACHE_KEY);
+          if (hit) {
+            const cachedBuf = await hit.arrayBuffer();
+            if (cachedBuf.byteLength >= 4194304) {
+              prefetchedRomBuffer = cachedBuf;
+              onBytes?.(cachedBuf.byteLength, cachedBuf.byteLength);
+              return cachedBuf;
+            }
+          }
+        } catch {
+          // Ignore cache read error
+        }
+      }
+      const downloaded = await fetchCachedStream(signedUrl, {
         expectedSize: 8388608,
         storeInCache: false,
         onBytes,
       });
+      prefetchedRomBuffer = downloaded;
+      if ('caches' in window && downloaded && downloaded.byteLength >= 4194304) {
+        try {
+          const cache = await caches.open('sbk-rom-v1');
+          await cache.put(ROM_CACHE_KEY, new Response(downloaded.slice(0), { headers: { 'content-type': 'application/octet-stream' } }));
+        } catch {
+          // Ignore quota error
+        }
+      }
+      return downloaded;
     }
     return null;
   }
@@ -1337,13 +1374,23 @@
         top.className = 'setup-item-top';
         const swRow = document.createElement('div');
         swRow.className = 'setup-swatch-row';
-        const sw = document.createElement('span');
-        sw.className = 'setup-swatch';
-        sw.style.background = `linear-gradient(135deg, ${ch.jacket}, ${ch.trim})`;
+        const portraitUrl = window.__SBK_N64_UI_ICONS__?.portraits?.[ch.id];
+        if (portraitUrl) {
+          const img = document.createElement('img');
+          img.className = 'setup-portrait-thumb';
+          img.src = portraitUrl;
+          img.alt = ch.name;
+          swRow.append(img);
+        } else {
+          const sw = document.createElement('span');
+          sw.className = 'setup-swatch';
+          sw.style.background = `linear-gradient(135deg, ${ch.jacket}, ${ch.trim})`;
+          swRow.append(sw);
+        }
         const title = document.createElement('span');
         title.className = 'setup-item-title';
         title.textContent = ch.name;
-        swRow.append(sw, title);
+        swRow.append(title);
 
         const badge = document.createElement('span');
         badge.className = 'setup-item-badge';
@@ -1443,9 +1490,11 @@
         courseDoc,
         character: selChar,
         board: selBoard,
+        n64Loader: n64AssetLoader,
+        n64Layout: n64LayoutData,
         pausedAtSetup: !startImmediately,
         onProgress: (frac, label) => {
-          setPreloaderProgress(frac, label, `${courseDoc.name}`, '3D WebGL Universal');
+          setPreloaderProgress(frac, label, `${courseDoc.name}`, n64AssetLoader ? 'N64 Original · WebGL2' : '3D WebGL Universal');
         },
         onHudUpdate: updateHud,
         onOpenQuiz: openQuizModal,
@@ -1501,10 +1550,10 @@
     if (btnSwitchWebglEl) btnSwitchWebglEl.hidden = true;
     if (btnCustomize) btnCustomize.hidden = false;
     if (btnResultsCustomize) btnResultsCustomize.hidden = false;
-    if (preloaderTitleEl) preloaderTitleEl.textContent = 'Cargando Snowboard Kids 3D Universal…';
+    if (preloaderTitleEl) preloaderTitleEl.textContent = 'Cargando Snowboard Kids N64…';
     if (preloaderNoteEl) {
       preloaderNoteEl.textContent =
-        'Compatible con iPad, iPhone, Android y PC en WebGL estándar. Descargando las 10 pistas, personajes y tablas…';
+        'Compatible con iPad, iPhone, Android y PC con los gráficos originales de N64. Descargando pistas, personajes y texturas…';
     }
     if (preloaderEl) {
       preloaderDone = false;
@@ -1513,9 +1562,9 @@
     }
     setPreloaderProgress(
       0.03,
-      reasonText || 'Descargando motor 3D WebGL…',
-      '0.0 / 2.3 MB',
-      '3D WebGL Universal',
+      reasonText || 'Descargando gráficos originales N64…',
+      '0.0 / 10.7 MB',
+      'N64 Original · WebGL2',
     );
     updateHud();
 
@@ -1527,13 +1576,16 @@
       userSelection.courseKey = initialCourseKey;
 
       const assets = [
-        { key: 'core', url: '/games/snowboard-kids/vendor/three.core.js', expected: 1560000, cacheName: 'sbk-webgl-v2' },
-        { key: 'three', url: '/games/snowboard-kids/vendor/three.module.js', expected: 660000, cacheName: 'sbk-webgl-v2' },
-        { key: 'game', url: '/games/snowboard-kids/webgl-game.js', expected: 68000, cacheName: 'sbk-webgl-v2' },
-        { key: 'roster', url: '/games/snowboard-kids/roster-data.json', expected: 28000, cacheName: 'sbk-webgl-v2' },
+        { key: 'core', url: '/games/snowboard-kids/vendor/three.core.js', expected: 1560000, cacheName: 'sbk-webgl-v4' },
+        { key: 'three', url: '/games/snowboard-kids/vendor/three.module.js', expected: 660000, cacheName: 'sbk-webgl-v4' },
+        { key: 'decoder', url: '/games/snowboard-kids/n64-rom-decoder.js', expected: 21000, cacheName: 'sbk-webgl-v4' },
+        { key: 'builder', url: '/games/snowboard-kids/n64-scene-builder.js', expected: 13000, cacheName: 'sbk-webgl-v4' },
+        { key: 'layout', url: '/games/snowboard-kids/n64-rom-layout.json', expected: 9000, cacheName: 'sbk-webgl-v4' },
+        { key: 'game', url: '/games/snowboard-kids/webgl-game.js', expected: 74000, cacheName: 'sbk-webgl-v4' },
+        { key: 'roster', url: '/games/snowboard-kids/roster-data.json', expected: 28000, cacheName: 'sbk-webgl-v4' },
         { key: 'course', url: `/games/snowboard-kids/courses/${initialCourseKey}.json`, expected: 85000, cacheName: 'sbk-webgl-courses-v2' },
       ];
-      const totalExpected = assets.reduce((sum, a) => sum + a.expected, 0);
+      const totalExpected = assets.reduce((sum, a) => sum + a.expected, 0) + 8388608;
       let completedBytes = 0;
 
       for (const item of assets) {
@@ -1546,20 +1598,44 @@
             const tot = Math.max(cur, totalExpected - item.expected + fileTotal);
             const frac = Math.min(1, cur / Math.max(1, tot));
             setPreloaderProgress(
-              0.04 + frac * 0.36,
-              'Descargando y guardando pistas, personajes y motor WebGL…',
+              0.04 + frac * 0.34,
+              'Descargando motor 3D y datos N64…',
               `${formatMb(cur)} / ${formatMb(tot)}`,
-              '3D WebGL Universal',
+              'N64 Original · WebGL2',
             );
           },
         });
         completedBytes += buf.byteLength || item.expected;
         if (item.key === 'roster') {
           rosterData = decodeJsonBuffer(buf);
+        } else if (item.key === 'layout') {
+          n64LayoutData = decodeJsonBuffer(buf);
         } else if (item.key === 'course') {
           const doc = decodeJsonBuffer(buf);
           courseDocCache.set(initialCourseKey, doc);
         }
+      }
+
+      // Obtener y guardar en caché el paquete ROM privado del alumno para decodificar modelos/texturas originales N64
+      try {
+        const romBuf = await loadPrivateRomBuffer({
+          onBytes: (got, fileTot) => {
+            const cur = completedBytes + got;
+            const tot = Math.max(cur, totalExpected);
+            setPreloaderProgress(
+              0.38 + Math.min(1, got / Math.max(1, fileTot || 8388608)) * 0.24,
+              'Descargando modelos y texturas originales N64…',
+              `${formatMb(cur)} / ${formatMb(tot)}`,
+              'N64 Original · WebGL2',
+            );
+          },
+        });
+        if (romBuf && n64LayoutData) {
+          const decoderMod = await import('/games/snowboard-kids/n64-rom-decoder.js');
+          n64AssetLoader = new decoderMod.N64AssetLoader(romBuf, n64LayoutData);
+        }
+      } catch {
+        n64AssetLoader = null;
       }
 
       // Si WebGPU ya había tocado el <canvas>, crear uno limpio para obtener contexto WebGL2/WebGL
@@ -1695,21 +1771,41 @@
     }
   }
 
+  const onWasmCrashFallback = () => {
+    if (activeEngineMode === 'wasm' && !abortedToWebgl && !window.Module?.gameRunning) {
+      void startWebGLMode('Cambiando a gráficos originales N64 en WebGL2…');
+    }
+  };
+  window.addEventListener('error', (ev) => {
+    const msg = String(ev?.message || '');
+    if (/WebAssembly|Out of memory|could not allocate|SharedArrayBuffer|RT64/i.test(msg)) {
+      onWasmCrashFallback();
+    }
+  });
+  window.addEventListener('unhandledrejection', (ev) => {
+    const msg = String(ev?.reason?.message || ev?.reason || '');
+    if (/WebAssembly|Out of memory|could not allocate|WebGPU|GPUAdapter/i.test(msg)) {
+      onWasmCrashFallback();
+    }
+  });
+
   const canTryWasm =
     urlEnginePref !== 'webgl' &&
     window.crossOriginIsolated &&
     Boolean(navigator.gpu) &&
-    (!isAppleMobile || urlEnginePref === 'wasm');
+    (!preferOriginalWebGL || urlEnginePref === 'wasm');
 
   if (canTryWasm) {
     void startWasmMode();
   } else {
     void startWebGLMode(
       isAppleMobile
-        ? 'Dispositivo Apple detectado: iniciando motor 3D WebGL universal…'
-        : urlEnginePref === 'webgl'
-          ? 'Iniciando motor 3D WebGL universal…'
-          : 'Este navegador no usa WebGPU/hilos: iniciando motor 3D WebGL universal…',
+        ? 'iPad/iPhone detectado: cargando gráficos originales N64 en WebGL2…'
+        : isAndroidMobile
+          ? 'Móvil Android detectado: cargando gráficos originales N64 en WebGL2…'
+          : urlEnginePref === 'webgl'
+            ? 'Iniciando gráficos originales N64 en WebGL2…'
+            : 'Cargando gráficos originales N64 en WebGL2 compatible…',
     );
   }
 })();
