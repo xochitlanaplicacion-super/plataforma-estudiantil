@@ -7,11 +7,54 @@
     <link rel="stylesheet" href="/games/snowboard-kids/styles.css" />
   </head>
   <body>
-    <main class="stage" aria-label="Snowboard Kids Nintendo 64 WebGPU">
+    <main class="stage" aria-label="Snowboard Kids 3D">
       <canvas id="canvas" oncontextmenu="event.preventDefault()" tabindex="-1"></canvas>
 
+      <!-- Pantalla bloqueante de precarga (descarga, texturas HD y compilación 3D) -->
+      <section id="preloader" class="preloader" aria-label="Cargando Snowboard Kids 3D" aria-busy="true">
+        <div class="preloader-card">
+          <div class="preloader-top">
+            <span id="preloader-badge" class="badge badge-n64">3D Universal</span>
+            <button id="preloader-exit" type="button" class="secondary-btn preloader-exit-btn" hidden>
+              Salir
+            </button>
+          </div>
+          <div class="preloader-hero" aria-hidden="true">
+            <span class="preloader-peak"></span>
+            <span class="preloader-boarder">🏂</span>
+          </div>
+          <h2 id="preloader-title" class="preloader-title">Preparando Snowboard Kids 3D…</h2>
+          <p id="preloader-phase" class="preloader-phase">Analizando compatibilidad gráfica…</p>
+          <div class="preloader-bar-wrap">
+            <div
+              id="preloader-progress"
+              class="preloader-bar-track"
+              role="progressbar"
+              aria-valuemin="0"
+              aria-valuemax="100"
+              aria-valuenow="0"
+              aria-labelledby="preloader-phase"
+            >
+              <div id="preloader-bar-fill" class="preloader-bar-fill"></div>
+            </div>
+            <div class="preloader-stats">
+              <strong id="preloader-pct">0%</strong>
+              <span id="preloader-bytes">0.0 MB</span>
+            </div>
+          </div>
+          <p id="preloader-note" class="preloader-note">
+            La primera carga descarga el mundo completo, texturas HD y shaders antes de iniciar para evitar pausas.
+          </p>
+          <div class="preloader-actions">
+            <button id="btn-switch-webgl" type="button" class="secondary-btn" hidden>
+              Cambiar a modo WebGL universal
+            </button>
+          </div>
+        </div>
+      </section>
+
       <!-- Estado de arranque / errores WebGPU & hilos -->
-      <div id="status" role="status" aria-live="polite">Iniciando motor Nintendo 64 WebAssembly + WebGPU…</div>
+      <div id="status" role="status" aria-live="polite">Iniciando motor 3D…</div>
 
       <!-- Indicador de compilación de shaders WebGPU -->
       <div id="shaders" hidden>
@@ -20,9 +63,10 @@
         <span class="figures"></span>
       </div>
 
-      <!-- Aviso de orientación horizontal en teléfonos -->
-      <div id="turn" role="status">
-        <p>Gira tu celular en horizontal para jugar mejor a <strong>Snowboard Kids N64</strong>.</p>
+      <!-- Sugerencia discreta de orientación horizontal en móviles -->
+      <div id="turn" role="status" aria-live="off">
+        <span>Gira tu dispositivo en horizontal para mayor comodidad</span>
+        <button id="turn-close" type="button" aria-label="Ocultar aviso">×</button>
       </div>
 
       <!-- Aviso específico Firefox + Intel Windows si aplica -->
@@ -37,7 +81,7 @@
       <!-- HUD superior compacto de la misión educativa -->
       <header id="edu-hud" class="hud" aria-label="Progreso educativo">
         <div class="hud-left">
-          <span class="badge badge-n64">N64 3D</span>
+          <span id="hud-engine-badge" class="badge badge-n64">N64 3D</span>
           <div class="hud-metric">
             <span class="hud-label">Preguntas</span>
             <strong id="hud-questions">0 / 0</strong>
@@ -59,6 +103,9 @@
           <span id="hud-objective" class="hud-pill">Carga tu ROM .z64 / .zip para empezar</span>
         </div>
         <div class="hud-actions">
+          <button id="btn-customize" type="button" class="hud-btn" hidden title="Cambiar pista, personaje o tabla">
+            🏂 Pista / Tabla
+          </button>
           <button id="btn-touch-toggle" type="button" class="hud-btn" title="Mostrar u ocultar controles táctiles">
             🎮 Controles
           </button>
@@ -79,15 +126,101 @@
             <button id="btn-guide-close" type="button" class="hud-btn" aria-label="Cerrar guía">×</button>
           </div>
           <p id="activity-summary" class="guide-desc">
-            Juega al <strong>Snowboard Kids</strong> real de N64 en 3D. Al romper una caja de ítem o disparo, la carrera se congela y responde una pregunta para ganar el poder; si fallas, patinas sin objeto. Completa las preguntas indicadas para cruzar la meta final.
+            Al romper una caja de ítem o disparo, la carrera se congela y respondes una pregunta para ganar el poder; si fallas, patinas sin objeto. Completa las preguntas indicadas para cruzar la meta final.
           </p>
           <ul class="guide-list">
-            <li><strong>ROM local:</strong> Pulsa <em>Select ROM / Load ROM</em> en la pantalla del juego y elige tu archivo <code>Snowboard Kids (USA).zip</code> o <code>.z64/.n64/.v64</code> (se guarda localmente en este navegador).</li>
-            <li><strong>Teclado PC:</strong> <code>WASD</code> mover, <code>Espacio</code> = A (Saltar / Aceptar), <code>Shift Izq</code> = B (Ítem azul), <code>Q</code> = Z (Disparo rojo), <code>R</code> = Derrapar, <code>Enter</code> = Start, <code>Flechas</code> = Trucos C.</li>
-            <li><strong>Celulares y mandos:</strong> Incluye controles táctiles analógicos automáticos y soporte para controles Bluetooth/USB estándar.</li>
+            <li><strong>Carga automática:</strong> En PC/navegadores con WebGPU corre el motor N64 3D real; en iPad, iPhone y Android compatibles usa automáticamente el motor universal 3D WebGL sin descargas pesadas.</li>
+            <li><strong>Teclado PC:</strong> <code>WASD</code> mover, <code>Espacio</code> = Saltar/Aceptar, <code>Shift/B</code> = Ítem azul, <code>Q/Z</code> = Disparo rojo, <code>Enter</code> = Pausa/Continuar.</li>
+            <li><strong>Celulares, iPad y mandos:</strong> Botones táctiles <code>◀</code>/<code>▶</code>, stick analógico y soporte automático para control Bluetooth/USB.</li>
           </ul>
         </div>
       </aside>
+
+      <!-- HUD en pista exclusivo del modo WebGL universal -->
+      <div id="webgl-race-hud" class="webgl-race-hud" hidden aria-live="off">
+        <div class="webgl-race-pill" id="webgl-hud-course">Rookie Mountain</div>
+        <div class="webgl-race-pill" id="webgl-hud-lap">Vuelta 1</div>
+        <div class="webgl-race-pill webgl-slot-shot" id="webgl-hud-shot">Sin disparo</div>
+        <div class="webgl-race-pill webgl-slot-item" id="webgl-hud-item">Sin ítem</div>
+        <div class="webgl-race-pill" id="webgl-hud-rank">1.º lugar</div>
+      </div>
+      <div id="webgl-minimap-wrap" class="webgl-minimap-wrap" hidden aria-label="Mapa de pista en vivo">
+        <canvas id="webgl-minimap" width="128" height="128"></canvas>
+        <span id="webgl-minimap-label" class="webgl-minimap-label">Mapa</span>
+      </div>
+      <div id="webgl-race-banner" class="webgl-race-banner" hidden aria-live="polite"></div>
+
+      <!-- Pantalla de selección de Pista/Mapa, Personaje y Tabla (10 pistas, 6 personajes, 15 tablas) -->
+      <section id="setup-screen" class="setup-screen" hidden aria-label="Configurar carrera 3D">
+        <div class="setup-card">
+          <div class="setup-header">
+            <div>
+              <span class="badge badge-n64">3D Universal · iPad / Móvil / PC</span>
+              <h2 class="setup-title">Elige Pista, Personaje y Tabla</h2>
+            </div>
+            <div class="setup-header-actions">
+              <div id="setup-summary-pills" class="setup-summary-pills">
+                <span id="setup-pill-course" class="setup-chip">🏔️ Rookie Mountain</span>
+                <span id="setup-pill-char" class="setup-chip">🏂 Slash</span>
+                <span id="setup-pill-board" class="setup-chip">🛹 All Around Nv.1</span>
+              </div>
+              <button id="btn-start-race" type="button" class="primary-btn setup-go-btn">
+                🏁 ¡A correr!
+              </button>
+            </div>
+          </div>
+
+          <div class="setup-tabs" role="tablist" aria-label="Categorías de selección">
+            <button type="button" class="setup-tab is-active" data-setup-tab="courses" role="tab" aria-selected="true">
+              🗺️ Pistas y Mapas (10)
+            </button>
+            <button type="button" class="setup-tab" data-setup-tab="characters" role="tab" aria-selected="false">
+              🏂 Personajes (6)
+            </button>
+            <button type="button" class="setup-tab" data-setup-tab="boards" role="tab" aria-selected="false">
+              🛹 Tablas (15)
+            </button>
+          </div>
+
+          <div class="setup-body">
+            <div class="setup-list-pane">
+              <div id="setup-grid-courses" class="setup-grid setup-grid-courses" role="tabpanel"></div>
+              <div id="setup-grid-characters" class="setup-grid setup-grid-characters" role="tabpanel" hidden></div>
+              <div id="setup-grid-boards" class="setup-grid setup-grid-boards" role="tabpanel" hidden></div>
+            </div>
+
+            <aside class="setup-preview-pane" aria-label="Vista previa y estadísticas">
+              <div class="setup-map-box">
+                <div class="setup-map-head">
+                  <strong id="setup-preview-name">Rookie Mountain</strong>
+                  <span id="setup-preview-tag" class="counter-pill">739 m · ★☆☆☆☆</span>
+                </div>
+                <canvas id="setup-map-canvas" width="220" height="170"></canvas>
+                <p id="setup-preview-desc" class="setup-preview-desc">
+                  Pista clásica alpina con teleférico y atajos reales de N64.
+                </p>
+              </div>
+              <div class="setup-stats-box">
+                <div class="setup-stat-row">
+                  <span>Velocidad</span>
+                  <div class="setup-stat-track"><div id="stat-bar-speed" class="setup-stat-fill"></div></div>
+                  <strong id="stat-val-speed">7</strong>
+                </div>
+                <div class="setup-stat-row">
+                  <span>Control</span>
+                  <div class="setup-stat-track"><div id="stat-bar-control" class="setup-stat-fill"></div></div>
+                  <strong id="stat-val-control">7</strong>
+                </div>
+                <div class="setup-stat-row">
+                  <span>Saltos / Trucos</span>
+                  <div class="setup-stat-track"><div id="stat-bar-trick" class="setup-stat-fill"></div></div>
+                  <strong id="stat-val-trick">7</strong>
+                </div>
+              </div>
+            </aside>
+          </div>
+        </div>
+      </section>
 
       <!-- Controles táctiles virtuales para celular / tablet (estándar Gamepad + N64) -->
       <section id="touch-controls" class="touch-controls" hidden aria-label="Controles táctiles">
@@ -184,6 +317,7 @@
           </table>
         </div>
         <div class="dialog-actions">
+          <button id="btn-results-customize" type="button" class="secondary-btn" hidden>🏔️ Cambiar pista / tabla</button>
           <button id="btn-replay" type="button" class="primary-btn">Volver a jugar</button>
           <button id="btn-results-close" type="button" class="secondary-btn">Salir al panel</button>
         </div>

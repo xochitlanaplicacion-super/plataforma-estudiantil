@@ -27,6 +27,24 @@
   ];
 
   const DIFFICULTY_CODE = { easy: 0, normal: 1, hard: 2 };
+  const COURSE_ALIAS = { snow_land: 'rookie_mountain', grassland: 'grass_valley' };
+  const KNOWN_COURSES = new Set([
+    'rookie_mountain',
+    'big_snowman',
+    'sunset_rock',
+    'night_highway',
+    'grass_valley',
+    'dizzy_land',
+    'quicksand_valley',
+    'silver_mountain',
+    'ninja_land',
+    'animal_land',
+  ]);
+
+  function resolveCourseKey(raw) {
+    const mapped = COURSE_ALIAS[raw] || raw;
+    return KNOWN_COURSES.has(mapped) ? mapped : 'rookie_mountain';
+  }
 
   const isEmbedded = (() => {
     try {
@@ -56,6 +74,7 @@
     pendingConfig: null,
     sessionCounter: 1,
     activeHandler: null,
+    engineController: null,
   };
 
   function emitState() {
@@ -114,6 +133,7 @@
       settings: {
         ...rawSettings,
         botDifficulty: DIFFICULTY_CODE[rawSettings.botDifficulty] !== undefined ? rawSettings.botDifficulty : 'normal',
+        course: resolveCourseKey(rawSettings.course),
         maxQuestions: Math.max(1, Math.min(15, questions.length)),
         mode: 'fixed_attempts',
         showFeedback: typeof rawSettings.showFeedback === 'boolean' ? rawSettings.showFeedback : true,
@@ -124,6 +144,7 @@
   }
 
   function applyWasmConfig() {
+    state.engineController?.onConfigChanged?.(state.activity);
     const mod = window.Module;
     if (!mod || typeof mod._sbk_edu_configure !== 'function') {
       return false;
@@ -180,6 +201,7 @@
   window.SBKBridge = {
     isEmbedded,
     difficultyLabel,
+    resolveCourseKey,
     getState: () => ({ ...state }),
     subscribe(fn) {
       listeners.add(fn);
@@ -196,15 +218,22 @@
       const mod = window.Module;
       if (mod && typeof mod._sbk_edu_submit_answer === 'function') {
         mod._sbk_edu_submit_answer(questionSeq, isCorrect ? 1 : 0);
+        return;
       }
+      state.engineController?.submitAnswer?.(questionSeq, Boolean(isCorrect));
     },
     resetWasm() {
       state.sessionCounter += 1;
       const mod = window.Module;
       if (mod && typeof mod._sbk_edu_reset === 'function') {
         mod._sbk_edu_reset();
+      } else if (state.engineController?.reset) {
+        state.engineController.reset();
       }
       applyWasmConfig();
+    },
+    registerEngineController(controller) {
+      state.engineController = controller;
     },
     notifyReady() {
       postToParent('snowboard-kids:ready', {});

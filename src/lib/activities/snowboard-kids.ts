@@ -1,6 +1,18 @@
 export type SnowboardKidsDifficulty = 'easy' | 'normal' | 'hard';
 export type SnowboardKidsQuestionType = 'multiple_choice' | 'true_false';
-export type SnowboardKidsCourse = 'snow_land' | 'big_snowman' | 'sunset_rock' | 'night_highway' | 'grassland';
+export type SnowboardKidsCourse =
+  | 'rookie_mountain'
+  | 'big_snowman'
+  | 'sunset_rock'
+  | 'night_highway'
+  | 'grass_valley'
+  | 'dizzy_land'
+  | 'quicksand_valley'
+  | 'silver_mountain'
+  | 'ninja_land'
+  | 'animal_land'
+  | 'snow_land'
+  | 'grassland';
 
 export interface SnowboardKidsQuestion {
   id: string;
@@ -26,15 +38,34 @@ export interface SnowboardKidsContent {
 
 export const SNOWBOARD_KIDS_MAX_ITEMS = 15;
 export const SNOWBOARD_KIDS_COURSES: ReadonlyArray<{ value: SnowboardKidsCourse; label: string }> = [
-  { value: 'snow_land', label: 'Snow Land (Clásico)' },
+  { value: 'rookie_mountain', label: 'Rookie Mountain (Clásica)' },
   { value: 'big_snowman', label: 'Big Snowman' },
   { value: 'sunset_rock', label: 'Sunset Rock' },
   { value: 'night_highway', label: 'Night Highway' },
-  { value: 'grassland', label: 'Grassland' },
+  { value: 'grass_valley', label: 'Grass Valley' },
+  { value: 'dizzy_land', label: 'Dizzy-Land (Feria)' },
+  { value: 'quicksand_valley', label: 'Quicksand Valley' },
+  { value: 'silver_mountain', label: 'Silver Mountain' },
+  { value: 'ninja_land', label: 'Ninja Land (Secreta)' },
+  { value: 'animal_land', label: 'Animal Land (Trucos)' },
 ];
 
+const COURSE_ALIAS_MAP: Record<string, SnowboardKidsCourse> = {
+  snow_land: 'rookie_mountain',
+  grassland: 'grass_valley',
+};
+
 const ALLOWED_DIFFICULTIES: readonly SnowboardKidsDifficulty[] = ['easy', 'normal', 'hard'];
-const ALLOWED_COURSES: readonly SnowboardKidsCourse[] = SNOWBOARD_KIDS_COURSES.map((course) => course.value);
+const ALLOWED_COURSES: readonly SnowboardKidsCourse[] = [
+  ...SNOWBOARD_KIDS_COURSES.map((course) => course.value),
+  'snow_land',
+  'grassland',
+];
+
+function normalizeCourse(value: unknown): SnowboardKidsCourse {
+  const picked = oneOf(value, ALLOWED_COURSES, 'rookie_mountain');
+  return COURSE_ALIAS_MAP[picked] ?? picked;
+}
 
 export function createSnowboardKidsQuestion(type: SnowboardKidsQuestionType = 'multiple_choice'): SnowboardKidsQuestion {
   return {
@@ -54,7 +85,7 @@ export function createSnowboardKidsContent(): SnowboardKidsContent {
     showFeedback: true,
     settings: {
       botDifficulty: 'normal',
-      course: 'snow_land',
+      course: 'rookie_mountain',
       mode: 'fixed_attempts',
       studentAssist: true,
     },
@@ -132,7 +163,7 @@ export function normalizeSnowboardKidsContent(input: unknown): SnowboardKidsCont
     showFeedback: typeof source.showFeedback === 'boolean' ? source.showFeedback : true,
     settings: {
       botDifficulty: oneOf(settings.botDifficulty, ALLOWED_DIFFICULTIES, 'normal'),
-      course: oneOf(settings.course, ALLOWED_COURSES, 'snow_land'),
+      course: normalizeCourse(settings.course),
       mode: 'fixed_attempts',
       studentAssist: typeof settings.studentAssist === 'boolean' ? settings.studentAssist : true,
     },

@@ -15,7 +15,7 @@ export interface SnowboardKidsResult {
   lapsCompleted: number;
   score: number;
   placement: number;
-  engineMode: 'wasm' | 'simulator';
+  engineMode: 'wasm' | 'webgl' | 'simulator';
   answers?: GameAnswerEvent[];
   answersTruncated?: boolean;
 }

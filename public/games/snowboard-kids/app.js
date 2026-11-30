@@ -3,20 +3,55 @@
   const shadersEl = document.getElementById('shaders');
   const gpuEl = document.getElementById('gpu');
   const gpuCloseBtn = document.getElementById('gpu-close');
-  const canvasEl = document.getElementById('canvas');
+  let canvasEl = document.getElementById('canvas');
 
   const hudQuestionsEl = document.getElementById('hud-questions');
   const hudHitsEl = document.getElementById('hud-hits');
   const hudDifficultyEl = document.getElementById('hud-difficulty');
   const hudAssistEl = document.getElementById('hud-assist');
   const hudObjectiveEl = document.getElementById('hud-objective');
+  const hudEngineBadgeEl = document.getElementById('hud-engine-badge');
 
+  const preloaderEl = document.getElementById('preloader');
+  const preloaderBadgeEl = document.getElementById('preloader-badge');
+  const preloaderTitleEl = document.getElementById('preloader-title');
+  const preloaderPhaseEl = document.getElementById('preloader-phase');
+  const preloaderProgressEl = document.getElementById('preloader-progress');
+  const preloaderBarFillEl = document.getElementById('preloader-bar-fill');
+  const preloaderPctEl = document.getElementById('preloader-pct');
+  const preloaderBytesEl = document.getElementById('preloader-bytes');
+  const preloaderNoteEl = document.getElementById('preloader-note');
+  const preloaderExitBtn = document.getElementById('preloader-exit');
+  const btnSwitchWebglEl = document.getElementById('btn-switch-webgl');
+  const turnEl = document.getElementById('turn');
+  const turnCloseBtn = document.getElementById('turn-close');
+
+  const btnCustomize = document.getElementById('btn-customize');
   const btnTouchToggle = document.getElementById('btn-touch-toggle');
   const btnGuide = document.getElementById('btn-guide');
   const btnGuideClose = document.getElementById('btn-guide-close');
   const guidePanel = document.getElementById('guide-panel');
   const activityTitleEl = document.getElementById('activity-title');
   const btnExit = document.getElementById('btn-exit');
+
+  const setupScreenEl = document.getElementById('setup-screen');
+  const setupGridCoursesEl = document.getElementById('setup-grid-courses');
+  const setupGridCharactersEl = document.getElementById('setup-grid-characters');
+  const setupGridBoardsEl = document.getElementById('setup-grid-boards');
+  const setupMapCanvasEl = document.getElementById('setup-map-canvas');
+  const setupPreviewNameEl = document.getElementById('setup-preview-name');
+  const setupPreviewTagEl = document.getElementById('setup-preview-tag');
+  const setupPreviewDescEl = document.getElementById('setup-preview-desc');
+  const setupPillCourseEl = document.getElementById('setup-pill-course');
+  const setupPillCharEl = document.getElementById('setup-pill-char');
+  const setupPillBoardEl = document.getElementById('setup-pill-board');
+  const btnStartRaceEl = document.getElementById('btn-start-race');
+  const statBarSpeedEl = document.getElementById('stat-bar-speed');
+  const statBarControlEl = document.getElementById('stat-bar-control');
+  const statBarTrickEl = document.getElementById('stat-bar-trick');
+  const statValSpeedEl = document.getElementById('stat-val-speed');
+  const statValControlEl = document.getElementById('stat-val-control');
+  const statValTrickEl = document.getElementById('stat-val-trick');
 
   const touchControlsEl = document.getElementById('touch-controls');
   const stickZoneEl = document.getElementById('stick-zone');
@@ -41,26 +76,143 @@
   const leaderboardWrapEl = document.getElementById('leaderboard-wrap');
   const leaderboardBodyEl = document.getElementById('results-leaderboard');
   const btnReplay = document.getElementById('btn-replay');
+  const btnResultsCustomize = document.getElementById('btn-results-customize');
   const btnResultsClose = document.getElementById('btn-results-close');
 
-  const isCoarsePointer = window.matchMedia('(pointer: coarse)').matches;
-  let touchOverlayVisible = isCoarsePointer;
+  const isCoarsePointer = window.matchMedia('(any-pointer: coarse)').matches;
+  const hasTouchInput = isCoarsePointer || (navigator.maxTouchPoints || 0) > 0;
+  const isAppleMobile =
+    /\b(iPad|iPhone|iPod)\b/i.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1);
+  const urlEnginePref = new URLSearchParams(window.location.search).get('engine');
+  let touchOverlayVisible = hasTouchInput;
   let shaderTimer = null;
+  let activeEngineMode = null; // 'wasm' | 'webgl'
+  let abortedToWebgl = false;
+  let preloaderDone = false;
+  let webglHandle = null;
+  let webglModule = null;
+  let rosterData = null;
+  const courseDocCache = new Map();
+  let mountedCourseKey = null;
+  let userManualCoursePick = false;
+  let activeSetupTab = 'courses';
+  const userSelection = {
+    courseKey: window.SBKBridge?.resolveCourseKey?.(window.SBKBridge?.getState()?.activity?.settings?.course) || 'rookie_mountain',
+    characterId: 0,
+    boardId: 1,
+  };
+  let prefetchedRomBuffer = null;
+  let wasmShadersBuilt = false;
+  let wasmRomHandled = false;
+
+  // --- Pantalla bloqueante de precarga y utilidades de caché ---
+  function formatMb(bytes) {
+    return (Math.max(0, bytes) / (1024 * 1024)).toFixed(1) + ' MB';
+  }
+
+  function setPreloaderProgress(fraction, phaseText, bytesText, badgeText) {
+    const pct = Math.max(0, Math.min(100, Math.round((fraction || 0) * 100)));
+    if (preloaderProgressEl) preloaderProgressEl.setAttribute('aria-valuenow', String(pct));
+    if (preloaderBarFillEl) preloaderBarFillEl.style.width = `${pct}%`;
+    if (preloaderPctEl) preloaderPctEl.textContent = `${pct}%`;
+    if (preloaderBytesEl && typeof bytesText === 'string') preloaderBytesEl.textContent = bytesText;
+    if (preloaderPhaseEl && phaseText) preloaderPhaseEl.textContent = phaseText;
+    if (preloaderBadgeEl && badgeText) preloaderBadgeEl.textContent = badgeText;
+  }
+
+  function finishPreloader() {
+    if (preloaderDone) return;
+    preloaderDone = true;
+    setPreloaderProgress(1, '¡Todo listo para competir!', preloaderBytesEl?.textContent || '');
+    window.__sbkPreloaderDone = true;
+    setTimeout(() => {
+      if (preloaderEl) {
+        preloaderEl.hidden = true;
+        preloaderEl.setAttribute('aria-busy', 'false');
+      }
+      if (hasTouchInput && activeEngineMode === 'webgl') {
+        virtualGamepad.ensureConnected();
+        syncTouchControlsVisibility();
+      }
+    }, 120);
+  }
+
+  turnCloseBtn?.addEventListener('click', () => {
+    if (turnEl) turnEl.dataset.dismissed = 'true';
+  });
+
+  if (preloaderExitBtn) {
+    preloaderExitBtn.hidden = !window.SBKBridge?.isEmbedded;
+    preloaderExitBtn.addEventListener('click', () => window.SBKBridge?.notifyClose());
+  }
+
+  async function fetchCachedStream(url, { cacheName = 'sbk-assets-v1', expectedSize = 0, storeInCache = true, onBytes } = {}) {
+    let cache = null;
+    if (storeInCache && typeof caches !== 'undefined') {
+      try {
+        cache = await caches.open(cacheName);
+        const cached = await cache.match(url);
+        if (cached && cached.ok) {
+          const buf = await cached.arrayBuffer();
+          onBytes?.(buf.byteLength, buf.byteLength || expectedSize);
+          return buf;
+        }
+      } catch {
+        cache = null;
+      }
+    }
+
+    const res = await fetch(url, { credentials: storeInCache ? 'same-origin' : 'omit', redirect: 'error' });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status} al descargar ${url}`);
+    }
+    const headerLen = Number(res.headers.get('content-length')) || 0;
+    const total = headerLen || expectedSize || 0;
+
+    if (storeInCache && cache) {
+      try {
+        void cache.put(url, res.clone());
+      } catch {
+        // Ignore quota restrictions on mobile Safari
+      }
+    }
+
+    if (!res.body || typeof res.body.getReader !== 'function') {
+      const buf = await res.arrayBuffer();
+      onBytes?.(buf.byteLength, total || buf.byteLength);
+      return buf;
+    }
+
+    const reader = res.body.getReader();
+    const chunks = [];
+    let loaded = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        chunks.push(value);
+        loaded += value.byteLength;
+        onBytes?.(loaded, Math.max(total, loaded));
+      }
+    }
+    const merged = new Uint8Array(loaded);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return merged.buffer;
+  }
 
   // --- Diagnóstico WebGPU / Aislamiento COOP+COEP ---
   function failBoot(message) {
+    if (preloaderEl) {
+      preloaderEl.hidden = true;
+      preloaderEl.setAttribute('aria-busy', 'false');
+    }
     statusEl.textContent = message;
     statusEl.className = 'failed';
-  }
-
-  if (!window.crossOriginIsolated) {
-    failBoot(
-      'Esta página requiere aislamiento cross-origin para ejecutar los hilos WebAssembly de N64.\nRecarga una vez o revisa los encabezados COOP/COEP del servidor.',
-    );
-  } else if (!navigator.gpu) {
-    failBoot(
-      'Este navegador no soporta WebGPU.\nUsa Google Chrome o Microsoft Edge actualizado (en escritorio o Android) para jugar Snowboard Kids N64 en 3D.',
-    );
   }
 
   // Aviso específico Firefox Windows + Intel GPU (como en shell.html upstream)
@@ -88,21 +240,40 @@
   });
 
   // --- Progreso y caché de shaders RT64 ---
+  function maybeFinishWasmPreloader() {
+    if (activeEngineMode !== 'wasm' || abortedToWebgl) return;
+    if (wasmShadersBuilt && (wasmRomHandled || window.Module?.gameRunning)) {
+      finishPreloader();
+    }
+  }
+
   function shaderProgress(done, count, fraction) {
+    if (abortedToWebgl) return;
+    if (activeEngineMode === 'wasm' && !preloaderDone && count > 0) {
+      const f = Math.max(0, Math.min(1, fraction || done / count));
+      setPreloaderProgress(
+        0.78 + f * 0.21,
+        `Compilando shaders WebGPU (${done}/${count})…`,
+        preloaderBytesEl?.textContent || '',
+        'N64 3D · WebGPU',
+      );
+    }
     if (done >= count) {
+      wasmShadersBuilt = true;
       if (shaderTimer) {
         clearTimeout(shaderTimer.show);
         clearInterval(shaderTimer.tick);
       }
       shadersEl.hidden = true;
       shaderTimer = null;
+      maybeFinishWasmPreloader();
       return;
     }
     if (!shaderTimer) {
       shaderTimer = {
         start: performance.now(),
         show: setTimeout(() => {
-          shadersEl.hidden = false;
+          if (preloaderDone) shadersEl.hidden = false;
         }, 900),
         tick: setInterval(() => shaderTimer?.render(), 450),
         render() {
@@ -303,13 +474,17 @@
       }
     },
     onRuntimeInitialized() {
+      if (abortedToWebgl) return;
       if (!statusEl.className) {
         statusEl.textContent = '';
       }
       window.SBKBridge?.markWasmReady();
     },
     gameStarted() {
+      if (abortedToWebgl) return;
       window.Module.gameRunning = true;
+      wasmShadersBuilt = true;
+      finishPreloader();
       if (!statusEl.className) {
         statusEl.textContent = '';
       }
@@ -322,31 +497,43 @@
     },
     plumeWebGPUDeviceLostForGood(err) {
       document.exitPointerLock?.();
-      const suffix = err?.message ? ' (' + err.message.replace(/\.$/, '') + ')' : '';
-      failBoot('Se detuvieron los gráficos WebGPU' + suffix + '.\nRecarga la página para continuar.');
-      const reloadBtn = document.createElement('button');
-      reloadBtn.type = 'button';
-      reloadBtn.textContent = 'Recargar juego';
-      reloadBtn.onclick = () => location.reload();
-      statusEl.append(document.createElement('br'), reloadBtn);
-    },
-    onAbort(reason) {
-      const msg = String(reason || '');
-      if (msg.includes('No WebGPU adapter')) {
-        failBoot(
-          'Tu navegador expone WebGPU pero no detectó un adaptador gráfico compatible.\nEn Chrome de Linux habilita Vulkan/WebGPU o usa Chrome/Edge con aceleración por hardware.',
-        );
+      if (!session.inRace && activeEngineMode !== 'webgl') {
+        void startWebGLMode('WebGPU se detuvo; iniciando modo 3D WebGL universal…');
         return;
       }
-      failBoot('El emulador se detuvo: ' + reason);
+      const suffix = err?.message ? ' (' + err.message.replace(/\.$/, '') + ')' : '';
+      failBoot('Se detuvieron los gráficos WebGPU' + suffix + '.\nCambia al modo WebGL universal o recarga la página.');
+      const fallbackBtn = document.createElement('button');
+      fallbackBtn.type = 'button';
+      fallbackBtn.textContent = 'Usar modo WebGL universal';
+      fallbackBtn.onclick = () => {
+        statusEl.className = '';
+        statusEl.textContent = '';
+        void startWebGLMode('Cambiando a modo 3D WebGL universal…');
+      };
+      statusEl.append(document.createElement('br'), fallbackBtn);
+    },
+    onAbort(reason) {
+      if (abortedToWebgl) return;
+      if (!session.inRace && activeEngineMode !== 'webgl') {
+        void startWebGLMode('Motor N64 no compatible aquí; activando modo 3D WebGL universal…');
+        return;
+      }
+      const msg = String(reason || '');
+      if (msg.includes('No WebGPU adapter')) {
+        void startWebGLMode('Sin adaptador WebGPU; activando modo 3D WebGL universal…');
+        return;
+      }
+      failBoot('El motor N64 se detuvo: ' + msg);
     },
     rt64ShaderProgress: shaderProgress,
     rt64LearnedShaders: learnedShaders,
     rt64ShaderMissed: shaderMissed,
   };
 
-  // Mantener resize del canvas WebGPU sincronizado con el layout o contenedor React
-  new ResizeObserver(() => window.dispatchEvent(new Event('resize'))).observe(canvasEl);
+  // Mantener resize del canvas sincronizado con el layout o contenedor React
+  const canvasResizeObserver = new ResizeObserver(() => window.dispatchEvent(new Event('resize')));
+  canvasResizeObserver.observe(canvasEl);
 
   // PointerLock limpio como shell.html upstream
   if (Element.prototype.requestPointerLock) {
@@ -376,7 +563,8 @@
 
   // --- Controles táctiles multi-touch ---
   function syncTouchControlsVisibility() {
-    const show = touchOverlayVisible && !quizDialog.open && !resultsDialog.open && guidePanel.hidden;
+    const setupOpen = Boolean(setupScreenEl && !setupScreenEl.hidden);
+    const show = touchOverlayVisible && !quizDialog.open && !resultsDialog.open && guidePanel.hidden && !setupOpen;
     touchControlsEl.hidden = !show;
     btnTouchToggle.textContent = touchOverlayVisible ? '🎮 Ocultar táctil' : '🎮 Controles';
   }
@@ -478,15 +666,22 @@
     if (hudAssistEl) {
       hudAssistEl.textContent = activity?.settings?.studentAssist !== false ? 'Activa' : 'Manual';
     }
-    activityTitleEl.textContent = activity?.title || 'Snowboard Kids · Reto N64';
+    activityTitleEl.textContent = activity?.title || 'Snowboard Kids · Reto 3D';
     btnExit.hidden = !bridgeState.isEmbedded;
+    if (preloaderExitBtn) preloaderExitBtn.hidden = !bridgeState.isEmbedded;
+    if (hudEngineBadgeEl) {
+      hudEngineBadgeEl.textContent = activeEngineMode === 'webgl' ? '3D WebGL' : 'N64 3D';
+    }
     saveStatusEl.textContent = bridgeState.saveStatus;
     renderLeaderboard(bridgeState.leaderboard);
 
     if (!session.inRace) {
-      hudObjectiveEl.textContent = window.Module.gameRunning
-        ? 'Elige personaje, mapa y tabla para comenzar'
-        : 'Iniciando Snowboard Kids N64…';
+      hudObjectiveEl.textContent =
+        activeEngineMode === 'webgl'
+          ? 'Preparando pista 3D universal…'
+          : window.Module.gameRunning
+            ? 'Elige personaje, mapa y tabla para comenzar'
+            : 'Iniciando Snowboard Kids 3D…';
     } else if (session.answeredCount < total) {
       const rem = total - session.answeredCount;
       hudObjectiveEl.textContent = `Faltan ${rem} ${rem === 1 ? 'pregunta' : 'preguntas'} en cajas antes de la meta`;
@@ -720,7 +915,7 @@
       lapsCompleted: laps,
       placement,
       score: gameScore,
-      engineMode: 'wasm',
+      engineMode: activeEngineMode === 'webgl' ? 'webgl' : 'wasm',
       answers: session.answers.slice(),
       answersTruncated: false,
     });
@@ -780,45 +975,93 @@
     canvasEl.focus();
   });
 
-  window.SBKBridge.subscribe(() => {
+  btnCustomize?.addEventListener('click', () => {
+    if (activeEngineMode === 'webgl') {
+      openSetupScreen();
+    }
+  });
+  btnResultsCustomize?.addEventListener('click', () => {
+    if (resultsDialog.open) resultsDialog.close();
+    if (activeEngineMode === 'webgl') {
+      openSetupScreen();
+    }
+  });
+
+  window.SBKBridge.subscribe((st) => {
+    const configuredKey = window.SBKBridge?.resolveCourseKey?.(st?.activity?.settings?.course);
+    if (configuredKey && !userManualCoursePick && activeEngineMode !== 'wasm') {
+      userSelection.courseKey = configuredKey;
+      if (rosterData && setupScreenEl && !setupScreenEl.hidden) {
+        renderSetupScreen();
+      }
+    }
     updateHud();
   });
   window.SBKBridge.notifyReady();
 
   // Pre-carga automática de ROM alojada de forma privada en el servidor escolar (sin pedir .z64/.zip al alumno)
   let autoRomInFlight = false;
+  async function loadPrivateRomBuffer({ onBytes } = {}) {
+    const res = await fetch('/api/games/snowboard-kids/rom', { credentials: 'same-origin', redirect: 'error' });
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (!res.ok || res.redirected) {
+      return null;
+    }
+    if (contentType.includes('application/octet-stream')) {
+      const total = Number(res.headers.get('content-length')) || 8388608;
+      if (!res.body || typeof res.body.getReader !== 'function') {
+        const buf = await res.arrayBuffer();
+        onBytes?.(buf.byteLength, total || buf.byteLength);
+        return buf;
+      }
+      const reader = res.body.getReader();
+      const chunks = [];
+      let loaded = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          chunks.push(value);
+          loaded += value.byteLength;
+          onBytes?.(loaded, Math.max(total, loaded));
+        }
+      }
+      const merged = new Uint8Array(loaded);
+      let off = 0;
+      for (const c of chunks) {
+        merged.set(c, off);
+        off += c.byteLength;
+      }
+      return merged.buffer;
+    }
+    if (contentType.includes('application/json')) {
+      const payload = await res.json().catch(() => null);
+      const signedUrl = typeof payload?.url === 'string' ? payload.url : '';
+      if (!/^https?:\/\//i.test(signedUrl)) {
+        return null;
+      }
+      return fetchCachedStream(signedUrl, {
+        expectedSize: 8388608,
+        storeInCache: false,
+        onBytes,
+      });
+    }
+    return null;
+  }
+
   window.__sbkRequestAutoRom = async () => {
-    if (autoRomInFlight || window.Module?.gameRunning) return;
+    if (autoRomInFlight || window.Module?.gameRunning || abortedToWebgl) return;
     autoRomInFlight = true;
     try {
-      if (!statusEl.className) {
+      if (!statusEl.className && preloaderDone) {
         statusEl.textContent = 'Preparando Snowboard Kids N64…';
       }
-      const res = await fetch('/api/games/snowboard-kids/rom', { credentials: 'same-origin', redirect: 'error' });
-      const contentType = (res.headers.get('content-type') || '').toLowerCase();
-      if (!res.ok || res.redirected) {
+      const buf = prefetchedRomBuffer || (await loadPrivateRomBuffer());
+      prefetchedRomBuffer = null;
+      if (!buf) {
         if (!statusEl.className) statusEl.textContent = '';
-        return;
-      }
-
-      let buf = null;
-      if (contentType.includes('application/octet-stream')) {
-        buf = await res.arrayBuffer();
-      } else if (contentType.includes('application/json')) {
-        const payload = await res.json().catch(() => null);
-        const signedUrl = typeof payload?.url === 'string' ? payload.url : '';
-        if (!/^https?:\/\//i.test(signedUrl)) {
-          if (!statusEl.className) statusEl.textContent = '';
-          return;
-        }
-        const romRes = await fetch(signedUrl, { credentials: 'omit', mode: 'cors', redirect: 'error' });
-        if (!romRes.ok || romRes.redirected) {
-          if (!statusEl.className) statusEl.textContent = '';
-          return;
-        }
-        buf = await romRes.arrayBuffer();
-      } else {
-        if (!statusEl.className) statusEl.textContent = '';
+        wasmRomHandled = true;
+        maybeFinishWasmPreloader();
         return;
       }
       const mod = window.Module;
@@ -829,51 +1072,644 @@
         !mod.HEAPU8
       ) {
         if (!statusEl.className) statusEl.textContent = '';
+        wasmRomHandled = true;
+        maybeFinishWasmPreloader();
         return;
       }
       const ptr = mod._sbk_auto_rom_alloc(buf.byteLength);
       if (!ptr) {
         if (!statusEl.className) statusEl.textContent = '';
+        wasmRomHandled = true;
+        maybeFinishWasmPreloader();
         return;
       }
       mod.HEAPU8.set(new Uint8Array(buf), ptr);
       mod._sbk_auto_rom_commit(ptr, buf.byteLength);
       if (!statusEl.className) statusEl.textContent = '';
+      wasmRomHandled = true;
+      maybeFinishWasmPreloader();
     } catch {
       if (!statusEl.className) statusEl.textContent = '';
+      wasmRomHandled = true;
+      maybeFinishWasmPreloader();
     } finally {
       autoRomInFlight = false;
     }
   };
 
-  // Cargar ejecutable WASM N64 solo si el navegador tiene aislamiento y adaptador WebGPU real
-  if (window.crossOriginIsolated && navigator.gpu) {
-    Promise.resolve(navigator.gpu.requestAdapter?.())
-      .then((adapter) => {
-        if (!adapter) {
-          failBoot(
-            'Tu navegador expone WebGPU pero no detectó un adaptador gráfico compatible.\nEn Chrome de Linux abre chrome://flags/#enable-vulkan (Vulkan) y chrome://flags/#enable-unsafe-webgpu (Unsafe WebGPU Support), pon ambas en Enabled y cierra todas las ventanas de Chrome antes de volver a abrirlo.',
-          );
-          return;
-        }
-        const isSoftwareFallback =
-          String(adapter.info?.architecture || '').toLowerCase() === 'swiftshader' ||
-          adapter.info?.isFallbackAdapter === true;
-        if (isSoftwareFallback) {
-          failBoot(
-            'WebGPU inició en modo software (SwiftShader), demasiado lento para N64 3D.\nEn Chrome de Linux activa también chrome://flags/#enable-vulkan (Vulkan) además de chrome://flags/#enable-unsafe-webgpu y cierra todas las ventanas de Chrome antes de reabrir.',
-          );
-          return;
-        }
-        const script = document.createElement('script');
-        script.src = '/games/snowboard-kids/wasm/SnowboardKidsRecompiled.js';
-        script.async = true;
-        document.body.appendChild(script);
-      })
-      .catch(() => {
-        failBoot(
-          'No fue posible inicializar WebGPU en este navegador.\nUsa Chrome o Edge actualizado con aceleración por hardware habilitada.',
-        );
+  function decodeJsonBuffer(buf) {
+    return JSON.parse(new TextDecoder('utf-8').decode(buf));
+  }
+
+  async function loadWebglCourseDoc(courseKey, onBytes) {
+    const resolved = window.SBKBridge?.resolveCourseKey?.(courseKey) || 'rookie_mountain';
+    if (courseDocCache.has(resolved)) {
+      return courseDocCache.get(resolved);
+    }
+    const url = `/games/snowboard-kids/courses/${resolved}.json`;
+    const buf = await fetchCachedStream(url, {
+      cacheName: 'sbk-webgl-courses-v2',
+      expectedSize: 85000,
+      storeInCache: true,
+      onBytes,
+    });
+    const doc = decodeJsonBuffer(buf);
+    courseDocCache.set(resolved, doc);
+    return doc;
+  }
+
+  function buildMinimapSvg(minimap, accent) {
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(svgNS, 'svg');
+    svg.setAttribute('viewBox', '0 0 100 100');
+    svg.classList.add('setup-mini-svg');
+
+    if (Array.isArray(minimap?.extra)) {
+      minimap.extra.forEach((seg) => {
+        if (!Array.isArray(seg) || seg.length < 2) return;
+        const line = document.createElementNS(svgNS, 'line');
+        line.setAttribute('x1', seg[0][0]);
+        line.setAttribute('y1', seg[0][1]);
+        line.setAttribute('x2', seg[1][0]);
+        line.setAttribute('y2', seg[1][1]);
+        line.setAttribute('stroke', 'rgba(250, 204, 21, 0.5)');
+        line.setAttribute('stroke-width', '2.5');
+        line.setAttribute('stroke-linecap', 'round');
+        svg.appendChild(line);
       });
+    }
+
+    if (Array.isArray(minimap?.main) && minimap.main.length > 1) {
+      const poly = document.createElementNS(svgNS, 'polyline');
+      poly.setAttribute('points', minimap.main.map((p) => `${p[0]},${p[1]}`).join(' '));
+      poly.setAttribute('fill', 'none');
+      poly.setAttribute('stroke', accent || '#38bdf8');
+      poly.setAttribute('stroke-width', '4.2');
+      poly.setAttribute('stroke-linecap', 'round');
+      poly.setAttribute('stroke-linejoin', 'round');
+      svg.appendChild(poly);
+    }
+
+    if (Array.isArray(minimap?.start)) {
+      const c = document.createElementNS(svgNS, 'circle');
+      c.setAttribute('cx', minimap.start[0]);
+      c.setAttribute('cy', minimap.start[1]);
+      c.setAttribute('r', '4.5');
+      c.setAttribute('fill', '#4ade80');
+      svg.appendChild(c);
+    }
+    if (Array.isArray(minimap?.finish)) {
+      const r = document.createElementNS(svgNS, 'rect');
+      r.setAttribute('x', minimap.finish[0] - 4);
+      r.setAttribute('y', minimap.finish[1] - 4);
+      r.setAttribute('width', '8');
+      r.setAttribute('height', '8');
+      r.setAttribute('rx', '1.5');
+      r.setAttribute('fill', '#facc15');
+      svg.appendChild(r);
+    }
+    return svg;
+  }
+
+  function drawSetupMapPreview(courseSummary) {
+    if (!setupMapCanvasEl || !courseSummary?.minimap) return;
+    const ctx = setupMapCanvasEl.getContext('2d');
+    const w = setupMapCanvasEl.width;
+    const h = setupMapCanvasEl.height;
+    ctx.clearRect(0, 0, w, h);
+
+    const grad = ctx.createLinearGradient(0, 0, 0, h);
+    grad.addColorStop(0, courseSummary.skyTop || '#0f172a');
+    grad.addColorStop(1, '#040a16');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
+
+    const padX = (w - h * 0.9) * 0.5;
+    const scale = h * 0.9;
+    const tx = (px) => padX + (px / 100) * scale;
+    const ty = (py) => h * 0.05 + (py / 100) * scale;
+
+    const mm = courseSummary.minimap;
+    if (Array.isArray(mm.extra) && mm.extra.length > 0) {
+      ctx.strokeStyle = 'rgba(250, 204, 21, 0.55)';
+      ctx.lineWidth = 3;
+      ctx.lineCap = 'round';
+      mm.extra.forEach((seg) => {
+        if (!Array.isArray(seg) || seg.length < 2) return;
+        ctx.beginPath();
+        ctx.moveTo(tx(seg[0][0]), ty(seg[0][1]));
+        ctx.lineTo(tx(seg[1][0]), ty(seg[1][1]));
+        ctx.stroke();
+      });
+    }
+
+    if (Array.isArray(mm.main) && mm.main.length > 1) {
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.75)';
+      ctx.lineWidth = 9;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      mm.main.forEach((p, idx) => {
+        if (idx === 0) ctx.moveTo(tx(p[0]), ty(p[1]));
+        else ctx.lineTo(tx(p[0]), ty(p[1]));
+      });
+      ctx.stroke();
+
+      ctx.strokeStyle = courseSummary.accent || '#38bdf8';
+      ctx.lineWidth = 4.5;
+      ctx.stroke();
+    }
+
+    if (Array.isArray(mm.start)) {
+      ctx.fillStyle = '#4ade80';
+      ctx.beginPath();
+      ctx.arc(tx(mm.start[0]), ty(mm.start[1]), 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 10px sans-serif';
+      ctx.fillText('Inicio', tx(mm.start[0]) + 8, ty(mm.start[1]) + 3);
+    }
+    if (Array.isArray(mm.finish)) {
+      const fx = tx(mm.finish[0]);
+      const fy = ty(mm.finish[1]);
+      ctx.fillStyle = '#facc15';
+      ctx.fillRect(fx - 5, fy - 5, 10, 10);
+      ctx.fillStyle = '#fef08a';
+      ctx.font = 'bold 10px sans-serif';
+      ctx.fillText('Meta', fx + 8, fy + 3);
+    }
+  }
+
+  function setSetupTab(tabName) {
+    activeSetupTab = tabName;
+    document.querySelectorAll('.setup-tab').forEach((btn) => {
+      const active = btn.getAttribute('data-setup-tab') === tabName;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    if (setupGridCoursesEl) setupGridCoursesEl.hidden = tabName !== 'courses';
+    if (setupGridCharactersEl) setupGridCharactersEl.hidden = tabName !== 'characters';
+    if (setupGridBoardsEl) setupGridBoardsEl.hidden = tabName !== 'boards';
+  }
+
+  document.querySelectorAll('.setup-tab').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      setSetupTab(btn.getAttribute('data-setup-tab') || 'courses');
+    });
+  });
+
+  function renderSetupScreen() {
+    if (!rosterData || !setupScreenEl) return;
+    const teacherCourseKey = window.SBKBridge?.resolveCourseKey?.(window.SBKBridge?.getState()?.activity?.settings?.course) || 'rookie_mountain';
+    const selCourse = rosterData.courses.find((c) => c.key === userSelection.courseKey) || rosterData.courses[0];
+    const selChar = rosterData.characters.find((c) => c.id === userSelection.characterId) || rosterData.characters[0];
+    const selBoard = rosterData.boards.find((b) => b.id === userSelection.boardId) || rosterData.boards[1];
+
+    userSelection.courseKey = selCourse.key;
+    userSelection.characterId = selChar.id;
+    userSelection.boardId = selBoard.id;
+
+    if (setupPillCourseEl) setupPillCourseEl.textContent = `🗺️ ${selCourse.name}`;
+    if (setupPillCharEl) setupPillCharEl.textContent = `🏂 ${selChar.name}`;
+    if (setupPillBoardEl) setupPillBoardEl.textContent = `🛹 ${selBoard.name}`;
+
+    if (setupPreviewNameEl) setupPreviewNameEl.textContent = selCourse.name;
+    if (setupPreviewTagEl) {
+      const stars = '★'.repeat(selCourse.difficultyStars || 1) + '☆'.repeat(Math.max(0, 5 - (selCourse.difficultyStars || 1)));
+      setupPreviewTagEl.textContent = `${Math.round(selCourse.lengthMeters)} m · ${stars}`;
+    }
+    if (setupPreviewDescEl) setupPreviewDescEl.textContent = `${selCourse.subtitle}. Corredor: ${selChar.name} · ${selBoard.name}.`;
+    drawSetupMapPreview(selCourse);
+
+    const combinedSpd = Math.min(10, Math.max(2, Math.round((selChar.stats.speed + selBoard.stats.speed) * 0.52)));
+    const combinedCtrl = Math.min(10, Math.max(1, Math.round((selChar.stats.control + selBoard.stats.control) * 0.52)));
+    const combinedTrk = Math.min(10, Math.max(2, Math.round((selChar.stats.trick + selBoard.stats.trick) * 0.52)));
+    if (statBarSpeedEl) statBarSpeedEl.style.width = `${combinedSpd * 10}%`;
+    if (statBarControlEl) statBarControlEl.style.width = `${combinedCtrl * 10}%`;
+    if (statBarTrickEl) statBarTrickEl.style.width = `${combinedTrk * 10}%`;
+    if (statValSpeedEl) statValSpeedEl.textContent = String(combinedSpd);
+    if (statValControlEl) statValControlEl.textContent = String(combinedCtrl);
+    if (statValTrickEl) statValTrickEl.textContent = String(combinedTrk);
+
+    if (setupGridCoursesEl) {
+      setupGridCoursesEl.innerHTML = '';
+      rosterData.courses.forEach((course) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `setup-card-item${course.key === selCourse.key ? ' is-selected' : ''}`;
+        btn.setAttribute('data-course-key', course.key);
+
+        const top = document.createElement('div');
+        top.className = 'setup-item-top';
+        const title = document.createElement('span');
+        title.className = 'setup-item-title';
+        title.textContent = course.name;
+        const badge = document.createElement('span');
+        const isTeacherPick = course.key === teacherCourseKey;
+        badge.className = `setup-item-badge${isTeacherPick ? ' is-teacher' : ''}`;
+        badge.textContent = isTeacherPick ? 'Sugerida' : `${Math.round(course.lengthMeters)}m`;
+        top.append(title, badge);
+
+        const svg = buildMinimapSvg(course.minimap, course.accent);
+        const sub = document.createElement('span');
+        sub.className = 'setup-item-sub';
+        sub.textContent = course.subtitle;
+
+        btn.append(top, svg, sub);
+        btn.addEventListener('click', () => {
+          userManualCoursePick = true;
+          userSelection.courseKey = course.key;
+          renderSetupScreen();
+        });
+        setupGridCoursesEl.appendChild(btn);
+      });
+    }
+
+    if (setupGridCharactersEl) {
+      setupGridCharactersEl.innerHTML = '';
+      rosterData.characters.forEach((ch) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `setup-card-item${ch.id === selChar.id ? ' is-selected' : ''}`;
+        btn.setAttribute('data-char-id', String(ch.id));
+
+        const top = document.createElement('div');
+        top.className = 'setup-item-top';
+        const swRow = document.createElement('div');
+        swRow.className = 'setup-swatch-row';
+        const sw = document.createElement('span');
+        sw.className = 'setup-swatch';
+        sw.style.background = `linear-gradient(135deg, ${ch.jacket}, ${ch.trim})`;
+        const title = document.createElement('span');
+        title.className = 'setup-item-title';
+        title.textContent = ch.name;
+        swRow.append(sw, title);
+
+        const badge = document.createElement('span');
+        badge.className = 'setup-item-badge';
+        badge.textContent = ch.id === 5 ? 'Secreto' : `Vel ${ch.stats.speed}`;
+        top.append(swRow, badge);
+
+        const sub = document.createElement('span');
+        sub.className = 'setup-item-sub';
+        sub.textContent = `${ch.role} (Ctrl ${ch.stats.control} · Truco ${ch.stats.trick})`;
+
+        btn.append(top, sub);
+        btn.addEventListener('click', () => {
+          userSelection.characterId = ch.id;
+          renderSetupScreen();
+          webglHandle?.setLoadout?.({ character: ch, board: selBoard });
+        });
+        setupGridCharactersEl.appendChild(btn);
+      });
+    }
+
+    if (setupGridBoardsEl) {
+      setupGridBoardsEl.innerHTML = '';
+      rosterData.boards.forEach((bd) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `setup-card-item${bd.id === selBoard.id ? ' is-selected' : ''}`;
+        btn.setAttribute('data-board-id', String(bd.id));
+
+        const top = document.createElement('div');
+        top.className = 'setup-item-top';
+        const swRow = document.createElement('div');
+        swRow.className = 'setup-swatch-row';
+        const sw = document.createElement('span');
+        sw.className = 'setup-swatch';
+        sw.style.background = `linear-gradient(135deg, ${bd.primary}, ${bd.secondary})`;
+        const title = document.createElement('span');
+        title.className = 'setup-item-title';
+        title.textContent = bd.name;
+        swRow.append(sw, title);
+
+        const badge = document.createElement('span');
+        badge.className = 'setup-item-badge';
+        badge.textContent = bd.tag;
+        top.append(swRow, badge);
+
+        const sub = document.createElement('span');
+        sub.className = 'setup-item-sub';
+        sub.textContent = `${bd.desc} (Vel ${bd.stats.speed} · Ctrl ${bd.stats.control})`;
+
+        btn.append(top, sub);
+        btn.addEventListener('click', () => {
+          userSelection.boardId = bd.id;
+          renderSetupScreen();
+          webglHandle?.setLoadout?.({ character: selChar, board: bd });
+        });
+        setupGridBoardsEl.appendChild(btn);
+      });
+    }
+  }
+
+  function openSetupScreen() {
+    if (!setupScreenEl || !rosterData) return;
+    webglHandle?.setPausedForSetup?.(true);
+    guidePanel.hidden = true;
+    setupScreenEl.hidden = false;
+    setSetupTab(activeSetupTab || 'courses');
+    renderSetupScreen();
+    syncTouchControlsVisibility();
+  }
+
+  async function mountOrStartConfiguredWebgl(startImmediately) {
+    if (!rosterData || !webglModule) return;
+    const courseKey = userSelection.courseKey || 'rookie_mountain';
+    const selChar = rosterData.characters.find((c) => c.id === userSelection.characterId) || rosterData.characters[0];
+    const selBoard = rosterData.boards.find((b) => b.id === userSelection.boardId) || rosterData.boards[1];
+
+    if (!webglHandle || mountedCourseKey !== courseKey) {
+      const needsDownload = !courseDocCache.has(courseKey);
+      if (needsDownload && preloaderEl && startImmediately) {
+        preloaderDone = false;
+        preloaderEl.hidden = false;
+        preloaderEl.setAttribute('aria-busy', 'true');
+        setPreloaderProgress(0.25, `Cargando pista ${courseKey}…`, 'Descargando mapa 3D…', '3D WebGL Universal');
+      }
+      const courseDoc = await loadWebglCourseDoc(courseKey);
+      if (webglHandle) {
+        webglHandle.destroy?.();
+        webglHandle = null;
+      }
+      mountedCourseKey = courseDoc.key;
+      webglHandle = await webglModule.mountSnowboardKidsWebGL({
+        canvas: canvasEl,
+        bridge: window.SBKBridge,
+        session,
+        virtualGamepad,
+        roster: rosterData,
+        courseDoc,
+        character: selChar,
+        board: selBoard,
+        pausedAtSetup: !startImmediately,
+        onProgress: (frac, label) => {
+          setPreloaderProgress(frac, label, `${courseDoc.name}`, '3D WebGL Universal');
+        },
+        onHudUpdate: updateHud,
+        onOpenQuiz: openQuizModal,
+        onOpenResults: openResultsModal,
+      });
+      window.SBKBridge.registerEngineController(webglHandle);
+      window.SBKBridge.markWasmReady();
+      if (preloaderEl && !preloaderEl.hidden) {
+        finishPreloader();
+      }
+    } else {
+      webglHandle.setLoadout?.({ character: selChar, board: selBoard });
+      if (startImmediately) {
+        webglHandle.startRace?.();
+      }
+    }
+
+    if (startImmediately && setupScreenEl) {
+      setupScreenEl.hidden = true;
+      if (hasTouchInput) virtualGamepad.ensureConnected();
+      syncTouchControlsVisibility();
+      canvasEl.focus();
+    }
+    updateHud();
+  }
+
+  btnStartRaceEl?.addEventListener('click', () => {
+    void mountOrStartConfiguredWebgl(true);
+  });
+
+  window.addEventListener('keydown', (ev) => {
+    if (
+      activeEngineMode === 'webgl' &&
+      setupScreenEl &&
+      !setupScreenEl.hidden &&
+      !quizDialog.open &&
+      !resultsDialog.open &&
+      (ev.key === 'Enter' || ev.key === ' ')
+    ) {
+      ev.preventDefault();
+      void mountOrStartConfiguredWebgl(true);
+    }
+  });
+
+  async function startWebGLMode(reasonText) {
+    if (activeEngineMode === 'webgl' && webglHandle) return;
+    abortedToWebgl = true;
+    activeEngineMode = 'webgl';
+    window.__sbkEngineMode = 'webgl';
+    statusEl.className = '';
+    statusEl.textContent = '';
+    shadersEl.hidden = true;
+    if (btnSwitchWebglEl) btnSwitchWebglEl.hidden = true;
+    if (btnCustomize) btnCustomize.hidden = false;
+    if (btnResultsCustomize) btnResultsCustomize.hidden = false;
+    if (preloaderTitleEl) preloaderTitleEl.textContent = 'Cargando Snowboard Kids 3D Universal…';
+    if (preloaderNoteEl) {
+      preloaderNoteEl.textContent =
+        'Compatible con iPad, iPhone, Android y PC en WebGL estándar. Descargando las 10 pistas, personajes y tablas…';
+    }
+    if (preloaderEl) {
+      preloaderDone = false;
+      preloaderEl.hidden = false;
+      preloaderEl.setAttribute('aria-busy', 'true');
+    }
+    setPreloaderProgress(
+      0.03,
+      reasonText || 'Descargando motor 3D WebGL…',
+      '0.0 / 2.3 MB',
+      '3D WebGL Universal',
+    );
+    updateHud();
+
+    try {
+      const initialCourseKey =
+        window.SBKBridge?.resolveCourseKey?.(window.SBKBridge?.getState()?.activity?.settings?.course) ||
+        userSelection.courseKey ||
+        'rookie_mountain';
+      userSelection.courseKey = initialCourseKey;
+
+      const assets = [
+        { key: 'core', url: '/games/snowboard-kids/vendor/three.core.js', expected: 1560000, cacheName: 'sbk-webgl-v2' },
+        { key: 'three', url: '/games/snowboard-kids/vendor/three.module.js', expected: 660000, cacheName: 'sbk-webgl-v2' },
+        { key: 'game', url: '/games/snowboard-kids/webgl-game.js', expected: 68000, cacheName: 'sbk-webgl-v2' },
+        { key: 'roster', url: '/games/snowboard-kids/roster-data.json', expected: 28000, cacheName: 'sbk-webgl-v2' },
+        { key: 'course', url: `/games/snowboard-kids/courses/${initialCourseKey}.json`, expected: 85000, cacheName: 'sbk-webgl-courses-v2' },
+      ];
+      const totalExpected = assets.reduce((sum, a) => sum + a.expected, 0);
+      let completedBytes = 0;
+
+      for (const item of assets) {
+        const buf = await fetchCachedStream(item.url, {
+          cacheName: item.cacheName,
+          expectedSize: item.expected,
+          storeInCache: true,
+          onBytes: (loaded, fileTotal) => {
+            const cur = completedBytes + loaded;
+            const tot = Math.max(cur, totalExpected - item.expected + fileTotal);
+            const frac = Math.min(1, cur / Math.max(1, tot));
+            setPreloaderProgress(
+              0.04 + frac * 0.36,
+              'Descargando y guardando pistas, personajes y motor WebGL…',
+              `${formatMb(cur)} / ${formatMb(tot)}`,
+              '3D WebGL Universal',
+            );
+          },
+        });
+        completedBytes += buf.byteLength || item.expected;
+        if (item.key === 'roster') {
+          rosterData = decodeJsonBuffer(buf);
+        } else if (item.key === 'course') {
+          const doc = decodeJsonBuffer(buf);
+          courseDocCache.set(initialCourseKey, doc);
+        }
+      }
+
+      // Si WebGPU ya había tocado el <canvas>, crear uno limpio para obtener contexto WebGL2/WebGL
+      const glProbe = canvasEl.getContext('webgl2') || canvasEl.getContext('webgl');
+      if (!glProbe) {
+        const fresh = document.createElement('canvas');
+        fresh.id = 'canvas';
+        fresh.tabIndex = -1;
+        fresh.setAttribute('oncontextmenu', 'event.preventDefault()');
+        canvasEl.replaceWith(fresh);
+        canvasEl = fresh;
+        window.Module.canvas = fresh;
+        canvasResizeObserver.observe(fresh);
+      }
+
+      webglModule = await import('/games/snowboard-kids/webgl-game.js');
+      await mountOrStartConfiguredWebgl(false);
+      window.Module.gameRunning = true;
+      openSetupScreen();
+      updateHud();
+      finishPreloader();
+
+      // Precarga en segundo plano del resto de las 10 pistas en Cache API para uso sin cortes en iPad/móvil
+      void (async () => {
+        for (const c of rosterData?.courses || []) {
+          if (!courseDocCache.has(c.key)) {
+            try {
+              await loadWebglCourseDoc(c.key);
+            } catch {
+              // Ignorar fallos opcionales de fondo
+            }
+          }
+        }
+      })();
+    } catch (err) {
+      failBoot(
+        'No se pudo inicializar ningún motor 3D compatible en este navegador (' +
+          (err instanceof Error ? err.message : 'WebGL no disponible') +
+          ').',
+      );
+    }
+  }
+
+  async function startWasmMode() {
+    activeEngineMode = 'wasm';
+    window.__sbkEngineMode = 'wasm';
+    if (btnSwitchWebglEl) {
+      btnSwitchWebglEl.hidden = false;
+      btnSwitchWebglEl.onclick = () => {
+        void startWebGLMode('Cambiando a modo 3D WebGL universal…');
+      };
+    }
+
+    try {
+      const adapter = await Promise.resolve(navigator.gpu?.requestAdapter?.());
+      if (!adapter) {
+        await startWebGLMode('Sin adaptador WebGPU; usando modo 3D WebGL universal…');
+        return;
+      }
+      const isSoftwareFallback =
+        String(adapter.info?.architecture || '').toLowerCase() === 'swiftshader' ||
+        adapter.info?.isFallbackAdapter === true;
+      if (isSoftwareFallback) {
+        await startWebGLMode('Gráficos por software detectados; usando modo 3D WebGL universal…');
+        return;
+      }
+      if (abortedToWebgl) return;
+
+      setPreloaderProgress(0.03, 'Descargando motor N64 WebGPU y texturas…', '0.0 / 26.2 MB', 'N64 3D · WebGPU');
+      const wasmFiles = [
+        { key: 'SnowboardKidsRecompiled.wasm', url: '/games/snowboard-kids/wasm/SnowboardKidsRecompiled.wasm', mime: 'application/wasm', expected: 11300000 },
+        { key: 'SnowboardKidsRecompiled.data', url: '/games/snowboard-kids/wasm/SnowboardKidsRecompiled.data', mime: 'application/octet-stream', expected: 6410000 },
+      ];
+      const totalExpected = 11300000 + 6410000 + 8388608;
+      let loadedAcc = 0;
+      const blobUrls = {};
+
+      for (const wf of wasmFiles) {
+        if (abortedToWebgl) return;
+        const buf = await fetchCachedStream(wf.url, {
+          cacheName: 'sbk-wasm-v2',
+          expectedSize: wf.expected,
+          storeInCache: true,
+          onBytes: (got, fileTot) => {
+            if (abortedToWebgl) return;
+            const cur = loadedAcc + got;
+            setPreloaderProgress(
+              0.03 + Math.min(1, cur / totalExpected) * 0.45,
+              'Descargando y guardando motor N64 WebAssembly…',
+              `${formatMb(cur)} / ${formatMb(totalExpected)}`,
+              'N64 3D · WebGPU',
+            );
+          },
+        });
+        loadedAcc += buf.byteLength || wf.expected;
+        blobUrls[wf.key] = URL.createObjectURL(new Blob([buf], { type: wf.mime }));
+      }
+
+      if (abortedToWebgl) return;
+      try {
+        prefetchedRomBuffer = await loadPrivateRomBuffer({
+          onBytes: (got) => {
+            if (abortedToWebgl) return;
+            const cur = loadedAcc + got;
+            setPreloaderProgress(
+              0.48 + Math.min(1, got / 8388608) * 0.28,
+              'Cargando datos y mundo 3D…',
+              `${formatMb(cur)} / ${formatMb(totalExpected)}`,
+              'N64 3D · WebGPU',
+            );
+          },
+        });
+      } catch {
+        prefetchedRomBuffer = null;
+      }
+
+      if (abortedToWebgl) return;
+      const origLocate = window.Module.locateFile;
+      window.Module.locateFile = (p) => blobUrls[p] || origLocate(p);
+      setPreloaderProgress(0.78, 'Inicializando WebGPU y shaders N64…', `${formatMb(totalExpected)} listos`, 'N64 3D · WebGPU');
+
+      const script = document.createElement('script');
+      script.src = '/games/snowboard-kids/wasm/SnowboardKidsRecompiled.js';
+      script.async = true;
+      script.onerror = () => {
+        if (!abortedToWebgl) void startWebGLMode('Error al cargar WebAssembly; cambiando a modo WebGL…');
+      };
+      document.body.appendChild(script);
+    } catch {
+      if (!abortedToWebgl) {
+        await startWebGLMode('Activando modo 3D WebGL universal…');
+      }
+    }
+  }
+
+  const canTryWasm =
+    urlEnginePref !== 'webgl' &&
+    window.crossOriginIsolated &&
+    Boolean(navigator.gpu) &&
+    (!isAppleMobile || urlEnginePref === 'wasm');
+
+  if (canTryWasm) {
+    void startWasmMode();
+  } else {
+    void startWebGLMode(
+      isAppleMobile
+        ? 'Dispositivo Apple detectado: iniciando motor 3D WebGL universal…'
+        : urlEnginePref === 'webgl'
+          ? 'Iniciando motor 3D WebGL universal…'
+          : 'Este navegador no usa WebGPU/hilos: iniciando motor 3D WebGL universal…',
+    );
   }
 })();
