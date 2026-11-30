@@ -19,6 +19,7 @@ export interface SnowboardKidsContent {
     botDifficulty: SnowboardKidsDifficulty;
     course: SnowboardKidsCourse;
     mode: 'fixed_attempts';
+    studentAssist: boolean;
   };
   items: SnowboardKidsQuestion[];
 }
@@ -55,6 +56,7 @@ export function createSnowboardKidsContent(): SnowboardKidsContent {
       botDifficulty: 'normal',
       course: 'snow_land',
       mode: 'fixed_attempts',
+      studentAssist: true,
     },
     items: [createSnowboardKidsQuestion('multiple_choice')],
   };
@@ -132,6 +134,7 @@ export function normalizeSnowboardKidsContent(input: unknown): SnowboardKidsCont
       botDifficulty: oneOf(settings.botDifficulty, ALLOWED_DIFFICULTIES, 'normal'),
       course: oneOf(settings.course, ALLOWED_COURSES, 'snow_land'),
       mode: 'fixed_attempts',
+      studentAssist: typeof settings.studentAssist === 'boolean' ? settings.studentAssist : true,
     },
     items: Array.isArray(source.items)
       ? source.items.map((item, index) => normalizeQuestion(item, index))
@@ -155,6 +158,9 @@ export function validateSnowboardKidsContent(input: unknown): string | null {
   }
   if (content.settings.course !== undefined && !ALLOWED_COURSES.includes(content.settings.course)) {
     return 'Selecciona una pista válida de Snowboard Kids.';
+  }
+  if (content.settings.studentAssist !== undefined && typeof content.settings.studentAssist !== 'boolean') {
+    return 'studentAssist debe ser verdadero o falso.';
   }
   if (!Array.isArray(content.items) || content.items.length < 1 || content.items.length > SNOWBOARD_KIDS_MAX_ITEMS) {
     return `Agrega entre 1 y ${SNOWBOARD_KIDS_MAX_ITEMS} preguntas para la carrera.`;
@@ -254,6 +260,7 @@ export function snowboardKidsGameActivity(exercise: any) {
       course: content.settings.course,
       mode: 'fixed_attempts' as const,
       showFeedback: content.showFeedback,
+      studentAssist: content.settings.studentAssist,
       maxQuestions: SNOWBOARD_KIDS_MAX_ITEMS,
     },
   };

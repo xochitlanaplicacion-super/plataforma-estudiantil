@@ -93,17 +93,25 @@ beforeEach(() => {
 });
 
 describe('Snowboard Kids activity model & server-side persistence', () => {
-  it('enforces the 15-question limit and validates raw bot difficulty', () => {
+  it('enforces the 15-question limit, defaults studentAssist to true, and validates raw settings', () => {
+    const fresh = createSnowboardKidsContent();
+    expect(fresh.settings.studentAssist).toBe(true);
+
     const tooMany = makeValidContent(SNOWBOARD_KIDS_MAX_ITEMS + 1);
     expect(validateSnowboardKidsContent(tooMany)).toContain('15');
 
     const missingSettings: any = makeValidContent(1);
     delete missingSettings.settings;
     expect(validateSnowboardKidsContent(missingSettings)).toContain('dificultad');
+
+    const invalidAssist: any = makeValidContent(1);
+    invalidAssist.settings.studentAssist = 'si';
+    expect(validateSnowboardKidsContent(invalidAssist)).toContain('studentAssist');
   });
 
   it('validates and saves valid Snowboard Kids content on the server', async () => {
     const content = makeValidContent(3);
+    content.settings.studentAssist = false;
     const res = await upsertEjercicio({
       tipo: 'snowboard_kids',
       titulo: 'Verbos irregulares',
@@ -124,6 +132,7 @@ describe('Snowboard Kids activity model & server-side persistence', () => {
       contenido: JSON.stringify(content),
     });
     expect(activity.settings.botDifficulty).toBe('hard');
+    expect(activity.settings.studentAssist).toBe(false);
     expect(activity.settings.mode).toBe('fixed_attempts');
     expect(activity.questions).toHaveLength(3);
   });

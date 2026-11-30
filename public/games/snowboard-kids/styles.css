@@ -362,6 +362,22 @@ p {
   touch-action: none;
 }
 
+.touch-dpad-turn {
+  position: fixed;
+  left: max(16px, env(safe-area-inset-left));
+  bottom: calc(max(16px, env(safe-area-inset-bottom)) + 146px);
+  display: flex;
+  gap: 10px;
+  pointer-events: auto;
+}
+
+.touch-turn {
+  border-radius: 14px;
+  min-width: 60px;
+  min-height: 46px;
+  font-size: 17px;
+}
+
 .stick-base {
   position: relative;
   width: 118px;

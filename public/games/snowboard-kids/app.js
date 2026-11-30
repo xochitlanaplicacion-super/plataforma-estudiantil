@@ -8,6 +8,7 @@
   const hudQuestionsEl = document.getElementById('hud-questions');
   const hudHitsEl = document.getElementById('hud-hits');
   const hudDifficultyEl = document.getElementById('hud-difficulty');
+  const hudAssistEl = document.getElementById('hud-assist');
   const hudObjectiveEl = document.getElementById('hud-objective');
 
   const btnTouchToggle = document.getElementById('btn-touch-toggle');
@@ -155,6 +156,8 @@
     6: 'KeyQ',
     7: 'KeyR',
     9: 'Enter',
+    14: 'KeyA',
+    15: 'KeyD',
   };
 
   function createVirtualGamepadController() {
@@ -247,10 +250,20 @@
         if (fallbackCode) {
           fireKey(fallbackCode, pressed ? 'keydown' : 'keyup');
         }
+        if (index === 14 || index === 15) {
+          const leftHeld = Boolean(buttons[14]?.pressed);
+          const rightHeld = Boolean(buttons[15]?.pressed);
+          axes[0] = leftHeld && !rightHeld ? -1 : rightHeld && !leftHeld ? 1 : 0;
+        }
       },
       setAxes(x, y) {
         ensureConnected();
-        axes[0] = Math.max(-1, Math.min(1, x));
+        const leftHeld = Boolean(buttons[14]?.pressed);
+        const rightHeld = Boolean(buttons[15]?.pressed);
+        axes[0] =
+          x === 0 && (leftHeld || rightHeld)
+            ? (leftHeld && !rightHeld ? -1 : rightHeld && !leftHeld ? 1 : 0)
+            : Math.max(-1, Math.min(1, x));
         axes[1] = Math.max(-1, Math.min(1, y));
         touchTimestamp();
       },
@@ -462,6 +475,9 @@
     hudQuestionsEl.textContent = `${session.answeredCount} / ${total}`;
     hudHitsEl.textContent = `${session.hits}`;
     hudDifficultyEl.textContent = window.SBKBridge.difficultyLabel(activity?.settings?.botDifficulty);
+    if (hudAssistEl) {
+      hudAssistEl.textContent = activity?.settings?.studentAssist !== false ? 'Activa' : 'Manual';
+    }
     activityTitleEl.textContent = activity?.title || 'Snowboard Kids · Reto N64';
     btnExit.hidden = !bridgeState.isEmbedded;
     saveStatusEl.textContent = bridgeState.saveStatus;

@@ -45,6 +45,7 @@
         botDifficulty: 'normal',
         maxQuestions: DEFAULT_QUESTIONS.length,
         mode: 'fixed_attempts',
+        studentAssist: true,
         allowFinishOnlyAfterAllAnswered: true,
       },
       questions: DEFAULT_QUESTIONS.slice(),
@@ -116,6 +117,7 @@
         maxQuestions: Math.max(1, Math.min(15, questions.length)),
         mode: 'fixed_attempts',
         showFeedback: typeof rawSettings.showFeedback === 'boolean' ? rawSettings.showFeedback : true,
+        studentAssist: typeof rawSettings.studentAssist === 'boolean' ? rawSettings.studentAssist : true,
         allowFinishOnlyAfterAllAnswered: true,
       },
     };
@@ -129,7 +131,8 @@
     const activity = state.activity;
     const total = Math.max(1, Math.min(15, Array.isArray(activity.questions) ? activity.questions.length : 1));
     const diff = DIFFICULTY_CODE[activity.settings?.botDifficulty] ?? 1;
-    mod._sbk_edu_configure(1, total, diff, -1, state.sessionCounter);
+    const assist = activity.settings?.studentAssist !== false ? 1 : 0;
+    mod._sbk_edu_configure(1, total, diff, -1, state.sessionCounter, assist);
     return true;
   }
 

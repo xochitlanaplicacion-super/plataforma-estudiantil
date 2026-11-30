@@ -170,6 +170,20 @@ export function SnowboardKidsEditor({
             </select>
           </div>
         </div>
+
+        <label className="mt-5 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-sky-200 bg-white px-4 py-3">
+          <div>
+            <span className="block text-xs font-black uppercase text-slate-800">Asistencia de conducción y disparos</span>
+            <span className="block text-[11px] font-medium text-slate-500">
+              Suaviza los giros cerrados (A/D y botón digital), activa automáticamente las cajas azules y dispara cajas rosas con seguimiento cuando hay rivales visibles.
+            </span>
+          </div>
+          <Switch
+            aria-label="Asistencia de conducción y disparos"
+            checked={content.settings.studentAssist}
+            onCheckedChange={(checked) => patchSettings({ studentAssist: checked })}
+          />
+        </label>
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2">

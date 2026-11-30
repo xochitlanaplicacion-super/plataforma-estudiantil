@@ -58,10 +58,20 @@ describe('SnowboardKidsEditor', () => {
     expect((screen.getAllByRole('button', { name: 'Opción múltiple' })[0] as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getAllByRole('button', { name: 'Verdadero/Falso' })[0] as HTMLButtonElement).disabled).toBe(true);
 
+    const assistSwitch = screen.getByRole('switch', { name: 'Asistencia de conducción y disparos' });
+    expect(assistSwitch.getAttribute('aria-checked')).toBe('true');
+
     fireEvent.click(screen.getByRole('button', { name: 'Difícil' }));
     expect(onUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
-        settings: expect.objectContaining({ botDifficulty: 'hard' }),
+        settings: expect.objectContaining({ botDifficulty: 'hard', studentAssist: true }),
+      }),
+    );
+
+    fireEvent.click(assistSwitch);
+    expect(onUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        settings: expect.objectContaining({ studentAssist: false }),
       }),
     );
   });
@@ -113,7 +123,7 @@ describe('SnowboardKidsFrame & ClientStudentPlayer integration', () => {
         type: 'snowboard-kids:load',
         payload: expect.objectContaining({
           activity: expect.objectContaining({
-            settings: expect.objectContaining({ botDifficulty: 'easy', mode: 'fixed_attempts' }),
+            settings: expect.objectContaining({ botDifficulty: 'easy', studentAssist: true, mode: 'fixed_attempts' }),
           }),
         }),
       }),
