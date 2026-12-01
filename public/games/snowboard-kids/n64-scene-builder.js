@@ -231,14 +231,48 @@ export function buildN64RiderVisual(charId, boardId, texIdx, n64Loader, layout, 
     }
   });
 
-  function updatePose(rider, elapsed) {
-    let clipIdx = 1;
-    if (rider.spinTimer > 0) clipIdx = 30;
-    else if (rider.yOffset > 0.25) clipIdx = 5;
-    else if (Math.abs(rider.lean) > 0.2) clipIdx = rider.lean > 0 ? 3 : 2;
+  function resolveClipAndFrame(rider, elapsed) {
+    const t = Math.max(0, rider.animTime ?? elapsed);
+    if (rider.hitMode === 'launch_hit') return { clipIdx: 19, t, loop: false, fps: 22 };
+    if (rider.hitMode === 'launch_recover') return { clipIdx: 20, t, loop: false, fps: 24 };
+    if (rider.hitMode === 'crash') return { clipIdx: 30, t, loop: false, fps: 24 };
+    if (rider.hitMode === 'crash_recover') return { clipIdx: 31, t, loop: false, fps: 24 };
+    if (rider.hitMode === 'spinout') return { clipIdx: 14, t, loop: false, fps: 24 };
+    if (rider.hitMode === 'stun') return { clipIdx: 15, t, loop: true, fps: 22 };
+    if (rider.spinTimer > 0) return { clipIdx: 14, t, loop: true, fps: 22 };
 
-    const clip = charData.anims[clipIdx]?.length ? charData.anims[clipIdx] : charData.anims[1];
-    const frameIdx = clip && clip.length > 0 ? Math.floor(elapsed * 20 + rider.index * 3) % clip.length : 0;
+    if (rider.yOffset > 0.22) {
+      if (rider.trickClip > 0 && charData.anims[rider.trickClip]?.length) {
+        return { clipIdx: rider.trickClip, t, loop: false, fps: 24 };
+      }
+      return { clipIdx: 5, t, loop: true, fps: 20 };
+    }
+    if (rider.throwTimer > 0 && charData.anims[34]?.length) {
+      return { clipIdx: 34, t, loop: false, fps: 26 };
+    }
+    if ((rider.tucking || rider.jumpCharge > 0.04) && charData.anims[4]?.length) {
+      return { clipIdx: 4, t, loop: false, fps: 24 };
+    }
+    if (Math.abs(rider.lean) > 0.16) {
+      return { clipIdx: rider.lean > 0 ? 3 : 2, t: elapsed, loop: true, fps: 18 };
+    }
+    return { clipIdx: 1, t: elapsed, loop: true, fps: 18 };
+  }
+
+  function updatePose(rider, elapsed) {
+    const spec = resolveClipAndFrame(rider, elapsed);
+    const fallbackClip =
+      spec.clipIdx >= 14 && spec.clipIdx <= 31 && charData.anims[30]?.length
+        ? charData.anims[30]
+        : charData.anims[1];
+    const clip = charData.anims[spec.clipIdx]?.length ? charData.anims[spec.clipIdx] : fallbackClip;
+    const rawStep = Math.floor(spec.t * spec.fps + (spec.loop ? rider.index * 3 : 0));
+    const frameIdx =
+      clip && clip.length > 0
+        ? spec.loop
+          ? ((rawStep % clip.length) + clip.length) % clip.length
+          : Math.min(clip.length - 1, Math.max(0, rawStep))
+        : 0;
     const frame = clip?.[frameIdx];
     const pose = computeCharacterPoseMatrices(
       charData.meta.partPositions,

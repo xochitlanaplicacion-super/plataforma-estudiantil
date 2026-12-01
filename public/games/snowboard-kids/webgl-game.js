@@ -619,11 +619,18 @@ function buildSpatialCourseMeshAndSolver(courseDoc, tex) {
     const c = coords[i2];
     const col = surfaceFaceColor(st, biome);
 
-    // Garantizar normal +Y hacia arriba
+    // Garantizar normal +Y hacia arriba y guardar normal unitaria real para físicas de pendiente N64
     const ex1 = b[0] - a[0], ey1 = b[1] - a[1], ez1 = b[2] - a[2];
     const ex2 = c[0] - a[0], ey2 = c[1] - a[1], ez2 = c[2] - a[2];
     const ny = ez1 * ex2 - ex1 * ez2;
     const va = a, vb = ny >= 0 ? b : c, vc = ny >= 0 ? c : b;
+    const ux1 = vb[0] - va[0], uy1 = vb[1] - va[1], uz1 = vb[2] - va[2];
+    const ux2 = vc[0] - va[0], uy2 = vc[1] - va[1], uz2 = vc[2] - va[2];
+    const fnx = uy1 * uz2 - uz1 * uy2;
+    const fny = uz1 * ux2 - ux1 * uz2;
+    const fnz = ux1 * uy2 - uy1 * ux2;
+    const fSign = fny >= 0 ? 1 : -1;
+    const fInv = 1 / (Math.hypot(fnx, fny, fnz) || 1);
 
     roadPos.push(va[0], va[1], va[2], vb[0], vb[1], vb[2], vc[0], vc[1], vc[2]);
     roadUv.push(va[0] * 0.045, va[2] * 0.045, vb[0] * 0.045, vb[2] * 0.045, vc[0] * 0.045, vc[2] * 0.045);
@@ -635,6 +642,9 @@ function buildSpatialCourseMeshAndSolver(courseDoc, tex) {
       ax: va[0], ay: va[1], az: va[2],
       bx: vb[0], by: vb[1], bz: vb[2],
       cx: vc[0], cy: vc[1], cz: vc[2],
+      nx: fnx * fSign * fInv,
+      ny: Math.abs(fny) * fInv,
+      nz: fnz * fSign * fInv,
       minX: Math.min(va[0], vb[0], vc[0]),
       maxX: Math.max(va[0], vb[0], vc[0]),
       minZ: Math.min(va[2], vb[2], vc[2]),
@@ -754,6 +764,9 @@ function buildSpatialCourseMeshAndSolver(courseDoc, tex) {
         y: cw * t.ay + cv * t.by + cu * t.cy,
         st: t.st,
         secId: t.secId,
+        nx: t.nx ?? 0,
+        ny: t.ny ?? 1,
+        nz: t.nz ?? 0,
       };
     }
     return null;
@@ -1281,12 +1294,20 @@ export async function mountSnowboardKidsWebGL({
   const fallbackRivals = allChars.filter((c) => c.id !== activeCharacter.id && !rivalPool.includes(c));
   const orderedRivals = [...rivalPool, ...fallbackRivals];
 
+  const iceCageGeo = new THREE.BoxGeometry(1.15, 1.55, 1.15);
+  const iceCageMat = new THREE.MeshBasicMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0.45, depthWrite: false });
+
   const riders = [];
   for (let index = 0; index < 4; index += 1) {
     const isCpu = index > 0;
     const ch = isCpu ? orderedRivals[(index - 1) % Math.max(1, orderedRivals.length)] || allChars[index % allChars.length] : activeCharacter;
     const bd = isCpu ? allBoards[(index * 2 + 1) % allBoards.length] : activeBoard;
     const visual = createRacerVisualFor(ch, bd, index);
+    const iceCage = new THREE.Mesh(iceCageGeo, iceCageMat);
+    iceCage.position.y = 0.82;
+    iceCage.visible = false;
+    visual.leanPivot.add(iceCage);
+    visual.iceCage = iceCage;
     scene.add(visual.root);
     riders.push({
       index,
@@ -1297,6 +1318,13 @@ export async function mountSnowboardKidsWebGL({
       x: 0,
       y: 0,
       z: 0,
+      vx: 0,
+      vz: 0,
+      nx: 0,
+      ny: 1,
+      nz: 0,
+      pitch: 0,
+      roll: 0,
       yaw: courseDoc.start.yaw,
       speed: 0,
       lean: 0,
@@ -1311,6 +1339,19 @@ export async function mountSnowboardKidsWebGL({
       rank: index + 1,
       coinScore: 0,
       spinTimer: 0,
+      hitMode: 'none',
+      hitTimer: 0,
+      invulnTimer: 0,
+      throwTimer: 0,
+      tucking: false,
+      jumpCharge: 0,
+      wasJumpHeld: false,
+      trickClip: 0,
+      trickSpin: 0,
+      trickYaw: 0,
+      trickFlipX: 0,
+      animTime: 0,
+      prevAnimKey: '1',
       boostTimer: 0,
       ghostTimer: 0,
       freezeTimer: 0,
@@ -1391,14 +1432,112 @@ export async function mountSnowboardKidsWebGL({
     };
   }
 
+  const AERIAL_TRICK_CLIPS = [21, 22, 23, 24, 25, 26, 27, 28, 35, 36, 37];
+
+  function getRiderPoseKey(r) {
+    if (r.hitMode && r.hitMode !== 'none') return `hit:${r.hitMode}`;
+    if (r.spinTimer > 0) return 'hit:spinout';
+    if (r.yOffset > 0.22) return r.trickClip > 0 ? `trick:${r.trickClip}` : 'air';
+    if (r.throwTimer > 0) return 'throw';
+    if (r.tucking || r.jumpCharge > 0.04) return 'tuck';
+    if (Math.abs(r.lean) > 0.16) return r.lean > 0 ? 'leanR' : 'leanL';
+    return 'cruise';
+  }
+
+  function triggerRiderHit(r, kind = 'spinout', knockYaw = r.yaw) {
+    if (r.ghostTimer > 0 || (r.invulnTimer > 0 && r.hitMode === 'none')) return false;
+    r.trickClip = 0;
+    r.trickSpin = 0;
+    r.trickYaw = 0;
+    r.trickFlipX = 0;
+    r.tucking = false;
+    r.jumpCharge = 0;
+    r.animTime = 0;
+
+    if (kind === 'launch') {
+      r.hitMode = 'launch_hit';
+      r.hitTimer = 0.7;
+      r.spinTimer = 1.25;
+      r.vy = Math.max(r.vy, 9.8);
+      r.yOffset = Math.max(r.yOffset, 0.14);
+      r.speed *= 0.42;
+      r.vx = r.vx * 0.35 + Math.sin(knockYaw) * 6.5;
+      r.vz = r.vz * 0.35 + Math.cos(knockYaw) * 6.5;
+      audio.playSpinout();
+      return true;
+    }
+    if (kind === 'crash') {
+      r.hitMode = 'crash';
+      r.hitTimer = 0.55;
+      r.spinTimer = 1.05;
+      r.vy = Math.max(r.vy, 6.2);
+      r.yOffset = Math.max(r.yOffset, 0.08);
+      r.speed *= 0.38;
+      r.vx *= 0.35;
+      r.vz *= 0.35;
+      audio.playSpinout();
+      return true;
+    }
+    r.hitMode = 'spinout';
+    r.hitTimer = 0.52;
+    r.spinTimer = 1.05;
+    r.vy = Math.max(r.vy, 4.2);
+    r.yOffset = Math.max(r.yOffset, 0.05);
+    r.speed *= 0.48;
+    r.vx *= 0.48;
+    r.vz *= 0.48;
+    audio.playSpinout();
+    return true;
+  }
+
   function syncRiderWorldTransform(r) {
     r.visual.root.position.set(r.x, r.y + r.yOffset + 0.06, r.z);
     r.visual.root.rotation.set(0, r.yaw, 0);
-    if (r.spinTimer > 0) {
-      r.visual.leanPivot.rotation.set(0, r.spinTimer * 14, 0);
-    } else {
-      r.visual.leanPivot.rotation.set(-r.vy * 0.015, 0, r.lean * 0.44);
+
+    // Mantener la sombra proyectada sobre la nieve aunque el corredor salte alto
+    if (r.visual.dropShadow) {
+      r.visual.dropShadow.position.y = -r.yOffset + 0.02;
+      const shScale = Math.max(0.42, 1 - r.yOffset * 0.08);
+      r.visual.dropShadow.scale.setScalar(shScale);
     }
+
+    const fx = Math.sin(r.yaw);
+    const fz = Math.cos(r.yaw);
+    const rx = Math.cos(r.yaw);
+    const rz = -Math.sin(r.yaw);
+    const airAtten = r.yOffset > 0.25 ? 0.35 : 1;
+    const slopePitch = THREE.MathUtils.clamp((fx * (r.nx || 0) + fz * (r.nz || 0)) * 0.72 * airAtten, -0.45, 0.45);
+    const slopeRoll = THREE.MathUtils.clamp((rx * (r.nx || 0) + rz * (r.nz || 0)) * 0.45 * airAtten, -0.32, 0.32);
+
+    if (r.hitMode === 'launch_hit') {
+      r.visual.leanPivot.rotation.set(
+        -0.65 - Math.min(0.6, r.animTime * 0.8),
+        r.animTime * 4.5,
+        Math.sin(r.animTime * 8) * 0.42,
+      );
+    } else if (r.hitMode === 'crash') {
+      r.visual.leanPivot.rotation.set(0.68, r.animTime * 2.8, Math.sin(r.animTime * 11) * 0.35);
+    } else if (r.hitMode === 'launch_recover' || r.hitMode === 'crash_recover') {
+      r.visual.leanPivot.rotation.set(slopePitch * 0.4, 0, Math.sin(r.animTime * 15) * 0.14);
+    } else if (r.hitMode === 'spinout') {
+      r.visual.leanPivot.rotation.set(slopePitch * 0.35, r.animTime * 12.2, 0.18);
+    } else if (r.hitMode === 'stun') {
+      r.visual.leanPivot.rotation.set(slopePitch * 0.5, Math.sin(r.animTime * 16) * 0.26, 0);
+    } else if (r.spinTimer > 0) {
+      r.visual.leanPivot.rotation.set(0, r.spinTimer * 12, 0);
+    } else if (r.yOffset > 0.22 && r.trickClip > 0) {
+      r.visual.leanPivot.rotation.set(r.trickFlipX, r.trickYaw, r.lean * 0.32);
+    } else {
+      const targetPitch = slopePitch - r.vy * 0.013 + (r.tucking ? 0.12 : 0);
+      const targetRoll = slopeRoll + r.lean * 0.48;
+      r.pitch = THREE.MathUtils.lerp(r.pitch || 0, targetPitch, 0.28);
+      r.roll = THREE.MathUtils.lerp(r.roll || 0, targetRoll, 0.32);
+      r.visual.leanPivot.rotation.set(r.pitch, r.lean * 0.16, r.roll);
+    }
+
+    const blinkHide = r.invulnTimer > 0 && r.hitMode === 'none' && Math.floor(r.invulnTimer * 16) % 2 === 1;
+    r.visual.leanPivot.visible = !blinkHide;
+    if (r.visual.iceCage) r.visual.iceCage.visible = r.freezeTimer > 0;
     r.visual.updatePose?.(r, raceElapsed);
     r.visual.fanGlow.visible = r.boostTimer > 0;
     r.visual.setGhost(r.ghostTimer > 0);
@@ -1459,9 +1598,8 @@ export async function mountSnowboardKidsWebGL({
       if (assistOn && casterIdx === 0 && r.index === 0) continue;
       if (r.ghostTimer > 0) continue;
       if (Math.hypot(r.x - centerPos.x, r.z - centerPos.z) <= blastRadius) {
-        r.spinTimer = 1.45;
-        r.speed *= 0.42;
-        if (r.index === 0) {
+        const blastYaw = Math.atan2(r.x - centerPos.x, r.z - centerPos.z);
+        if (triggerRiderHit(r, 'launch', blastYaw) && r.index === 0) {
           session.falls += 1;
           bridge.onRaceProgress({ falls: session.falls, lapsCompleted: session.lapsCompleted });
         }
@@ -1493,6 +1631,8 @@ export async function mountSnowboardKidsWebGL({
   function spawnShotProjectile(shooter, shotType, assistOn) {
     if (shooter.shotCount <= 0) return false;
     shooter.shotCount -= 1;
+    shooter.throwTimer = 0.4;
+    shooter.animTime = 0;
     audio.playShotFire();
     const target = findSightTarget(shooter, true);
     const fx = Math.sin(shooter.yaw);
@@ -1504,8 +1644,16 @@ export async function mountSnowboardKidsWebGL({
           shotType === 5 ? new THREE.ConeGeometry(0.45, 1.35, 8) : new THREE.SphereGeometry(0.55, 10, 8),
           new THREE.MeshBasicMaterial({ color }),
         );
-    mesh.position.set(shooter.x + fx * 1.8, shooter.y + 1.15, shooter.z + fz * 1.8);
+    mesh.position.set(shooter.x + fx * 1.8, shooter.y + shooter.yOffset + 1.25, shooter.z + fz * 1.8);
     scene.add(mesh);
+
+    const aimDist = target ? Math.hypot(target.x - shooter.x, target.z - shooter.z) : 34;
+    const isBomb = shotType === 2;
+    const speed = isBomb
+      ? THREE.MathUtils.clamp(Math.max(shooter.speed + 14, aimDist * 1.35), 28, 62)
+      : shotType === 5
+        ? Math.max(shooter.speed + 24, 68)
+        : Math.max(shooter.speed + 18, 58);
 
     projectiles.push({
       mesh,
@@ -1513,8 +1661,11 @@ export async function mountSnowboardKidsWebGL({
       casterIdx: shooter.index,
       homingTargetIdx: assistOn && target ? target.index : -1,
       yaw: shooter.yaw,
-      speed: shotType === 5 ? 72 : 58,
-      life: 3.4,
+      speed,
+      vy: isBomb ? 9.5 : 0,
+      bounces: isBomb ? 1 : 0,
+      age: 0,
+      life: isBomb ? 2.1 : 3.4,
     });
     if (shooter.shotCount <= 0) shooter.shotType = 0;
     onHudUpdate();
@@ -1525,6 +1676,8 @@ export async function mountSnowboardKidsWebGL({
     if (rider.itemType <= 0) return false;
     const item = rider.itemType;
     rider.itemType = 0;
+    rider.throwTimer = 0.34;
+    rider.animTime = 0;
     if (item === 1 || item === 3) {
       rider.boostTimer = item === 3 ? 4.0 : 2.6;
       audio.playBoost();
@@ -1538,6 +1691,8 @@ export async function mountSnowboardKidsWebGL({
         if (other.index !== rider.index && other.ghostTimer <= 0) {
           other.freezeTimer = 2.6;
           other.speed *= 0.45;
+          other.vx *= 0.45;
+          other.vz *= 0.45;
         }
       });
       if (rider.index === 0) showBanner('🧊 ¡RIVALES CONGELADOS!', 1100);
@@ -1559,13 +1714,14 @@ export async function mountSnowboardKidsWebGL({
   function readInputState() {
     const pads = Array.from(navigator.getGamepads?.() || []);
     const pad = pads.find((p) => p && p.connected);
-    let steer = 0, tuck = false, manualCarve = false, jumpPressed = false, itemPressed = false, shotPressed = false;
+    let steer = 0, tuck = false, manualCarve = false, jumpPressed = false, trickPressed = false, itemPressed = false, shotPressed = false;
 
     if (keys.has('KeyA') || keys.has('ArrowLeft')) steer -= 1;
     if (keys.has('KeyD') || keys.has('ArrowRight')) steer += 1;
     if (keys.has('KeyW') || keys.has('ArrowUp')) tuck = true;
     if (keys.has('KeyS') || keys.has('ArrowDown')) manualCarve = true;
     if (keys.has('Space')) jumpPressed = true;
+    if (keys.has('KeyC') || keys.has('KeyI')) trickPressed = true;
     if (keys.has('ShiftLeft') || keys.has('KeyB')) itemPressed = true;
     if (keys.has('KeyQ') || keys.has('KeyZ')) shotPressed = true;
 
@@ -1578,10 +1734,11 @@ export async function mountSnowboardKidsWebGL({
       if (ax1 < -0.4) tuck = true;
       if (ax1 > 0.4) manualCarve = true;
       if (pad.buttons?.[0]?.pressed) jumpPressed = true;
+      if (pad.buttons?.[3]?.pressed) trickPressed = true;
       if (pad.buttons?.[2]?.pressed) itemPressed = true;
       if (pad.buttons?.[6]?.pressed) shotPressed = true;
     }
-    return { steer: THREE.MathUtils.clamp(steer, -1, 1), tuck, manualCarve, jumpPressed, itemPressed, shotPressed };
+    return { steer: THREE.MathUtils.clamp(steer, -1, 1), tuck, manualCarve, jumpPressed, trickPressed, itemPressed, shotPressed };
   }
 
   function worldToMinimapPx(wx, wz, size) {
@@ -1717,10 +1874,9 @@ export async function mountSnowboardKidsWebGL({
     if (isCorrect) {
       grantRewardToPlayer0(pendingBoxVariant, settings.studentAssist);
     } else {
-      riders[0].spinTimer = 1.45;
-      riders[0].speed *= 0.4;
+      riders[0].invulnTimer = 0;
+      triggerRiderHit(riders[0], 'spinout');
       session.falls += 1;
-      audio.playSpinout();
       showBanner('❄️ ¡Patinazo! Sin objeto', 1200);
       bridge.onRaceProgress({ falls: session.falls, lapsCompleted: session.lapsCompleted });
     }
@@ -1735,10 +1891,15 @@ export async function mountSnowboardKidsWebGL({
     r.z = courseDoc.start.z + Math.sin(r.yaw) * lat;
     const gnd = world.sampleGround(r.x, r.z, 0);
     r.y = gnd ? gnd.y : courseDoc.start.y;
+    r.nx = gnd ? gnd.nx : 0;
+    r.ny = gnd ? gnd.ny : 1;
+    r.nz = gnd ? gnd.nz : 0;
     r.s = sec0.s;
     r.maxSInLap = 0;
     r.yOffset = 0;
     r.vy = 0;
+    r.vx = 0;
+    r.vz = 0;
   }
 
   function resetRace() {
@@ -1756,9 +1917,24 @@ export async function mountSnowboardKidsWebGL({
       placeRiderAtSummit(r, index);
       r.speed = 0;
       r.lean = 0;
+      r.pitch = 0;
+      r.roll = 0;
       r.lap = 1;
       r.progressTotal = 0;
       r.spinTimer = 0;
+      r.hitMode = 'none';
+      r.hitTimer = 0;
+      r.invulnTimer = 0;
+      r.throwTimer = 0;
+      r.tucking = false;
+      r.jumpCharge = 0;
+      r.wasJumpHeld = false;
+      r.trickClip = 0;
+      r.trickSpin = 0;
+      r.trickYaw = 0;
+      r.trickFlipX = 0;
+      r.animTime = 0;
+      r.prevAnimKey = 'cruise';
       r.boostTimer = 0;
       r.ghostTimer = 0;
       r.freezeTimer = 0;
@@ -1843,6 +2019,40 @@ export async function mountSnowboardKidsWebGL({
       if (r.boostTimer > 0) r.boostTimer = Math.max(0, r.boostTimer - dt);
       if (r.ghostTimer > 0) r.ghostTimer = Math.max(0, r.ghostTimer - dt);
       if (r.freezeTimer > 0) r.freezeTimer = Math.max(0, r.freezeTimer - dt);
+      if (r.invulnTimer > 0) r.invulnTimer = Math.max(0, r.invulnTimer - dt);
+      if (r.throwTimer > 0) r.throwTimer = Math.max(0, r.throwTimer - dt);
+
+      // Máquina de estados de golpes/caídas fiel a race_player_update.c
+      if (r.hitMode !== 'none') {
+        r.hitTimer = Math.max(0, r.hitTimer - dt);
+        if (r.hitMode === 'launch_hit') {
+          if (r.yOffset <= 0.04 && r.vy <= 0 && r.hitTimer <= 0.45) {
+            r.hitMode = 'launch_recover';
+            r.hitTimer = 0.52;
+            r.spinTimer = Math.max(r.spinTimer, 0.52);
+            r.animTime = 0;
+          } else if (r.hitTimer <= 0) {
+            r.hitMode = 'launch_recover';
+            r.hitTimer = 0.45;
+            r.animTime = 0;
+          }
+        } else if (r.hitMode === 'crash' && r.hitTimer <= 0) {
+          r.hitMode = 'crash_recover';
+          r.hitTimer = 0.45;
+          r.spinTimer = Math.max(r.spinTimer, 0.45);
+          r.animTime = 0;
+        } else if (r.hitMode === 'spinout' && r.hitTimer <= 0) {
+          r.hitMode = 'stun';
+          r.hitTimer = 0.52;
+          r.spinTimer = Math.max(r.spinTimer, 0.52);
+          r.animTime = 0;
+        } else if ((r.hitMode === 'launch_recover' || r.hitMode === 'crash_recover' || r.hitMode === 'stun') && r.hitTimer <= 0) {
+          r.hitMode = 'none';
+          r.spinTimer = 0;
+          r.invulnTimer = 0.85;
+          r.animTime = 0;
+        }
+      }
 
       const curSec = sectors[r.sectorIdx] || sectors[0];
       const nextSecId = curSec.nb[1] >= 0 ? curSec.nb[1] : r.sectorIdx;
@@ -1850,16 +2060,24 @@ export async function mountSnowboardKidsWebGL({
       const sec2Id = aheadSec.nb[1] >= 0 ? aheadSec.nb[1] : aheadSec.id;
       const targetSec = sectors[sec2Id] || aheadSec;
 
-      let steer = 0, tuck = false, carvePower = 0.54, wantsJump = false;
+      let steer = 0;
+      let tuck = false;
+      let manualCarve = false;
+      let carvePower = 0.58;
+      let wantsJump = false;
+      let trickInput = false;
 
       if (!r.isCpu) {
         steer = input.steer;
         tuck = input.tuck;
+        manualCarve = input.manualCarve;
         wantsJump = input.jumpPressed;
-        if (r.spinTimer <= 0 && Math.abs(steer) > 0.14) {
-          carvePower = assistOn || input.manualCarve ? 1.0 : 0.52;
+        trickInput = input.trickPressed || (wantsJump && !r.wasJumpHeld && r.yOffset > 0.45);
+        r.wasJumpHeld = wantsJump;
+        if (r.spinTimer <= 0 && r.hitMode === 'none' && Math.abs(steer) > 0.12) {
+          carvePower = assistOn || manualCarve ? 1.0 : 0.62;
         }
-      } else if (r.spinTimer <= 0) {
+      } else if (r.spinTimer <= 0 && r.hitMode === 'none') {
         const laneOff = Math.sin(raceElapsed * 0.8 + r.index * 2.1) * Math.min(4.2, targetSec.hw * 0.45);
         const tx = targetSec.c[0] - Math.cos(targetSec.yaw) * laneOff;
         const tz = targetSec.c[2] + Math.sin(targetSec.yaw) * laneOff;
@@ -1871,42 +2089,75 @@ export async function mountSnowboardKidsWebGL({
 
       const charPhys = r.character?.physics || { speedBonus: 1, turnScale: 1, aerialGravityScale: 1 };
       const boardPhys = r.board?.physics || { topSpeed: 34, turnMultiplier: 1, grip: 0.9, gravityScale: 1 };
+      const boardId = r.board?.id ?? 1;
+      const isFeatherBoard = boardId === 10;
+      const isStarBoard = boardId === 9;
+      const isIceBoard = boardId === 11;
 
-      // Efectos por tipo de superficie N64
-      const onIce = r.surfaceType === 1 || boardPhys.grip < 0.5;
+      const onIce = r.surfaceType === 1 || isIceBoard || boardPhys.grip < 0.5;
       const onSlow = r.surfaceType === 6 || r.surfaceType === 12 || r.surfaceType === 16 || r.surfaceType === 7;
       const onEdge = r.surfaceType === 3 || r.surfaceType === 8;
+      const isGrounded = r.yOffset <= 0.05;
+      const disabledControl = r.spinTimer > 0 || r.hitMode !== 'none' || r.freezeTimer > 0;
 
-      if (r.spinTimer > 0) {
-        r.speed = THREE.MathUtils.lerp(r.speed, 10, dt * 4);
-        steer = 0;
-      } else {
-        const baseSpd = (r.isCpu ? 32 * botFactor : boardPhys.topSpeed + charPhys.speedBonus + (tuck ? 4.2 : 0))
-          * (onIce ? 1.15 : 1)
-          * (onSlow ? 0.72 : onEdge ? 0.84 : 1);
-        const targetSpd = r.boostTimer > 0 ? baseSpd + 13.5 : baseSpd;
-        r.speed = THREE.MathUtils.lerp(r.speed, targetSpd, dt * (onIce ? 1.8 : 2.8));
+      r.tucking = !disabledControl && isGrounded && tuck && !r.isCpu;
+      if (!disabledControl && isGrounded && wantsJump) {
+        r.jumpCharge = Math.min(1, r.jumpCharge + dt * 3.5);
+      } else if (isGrounded) {
+        r.jumpCharge = 0;
       }
 
-      const turnRate = (r.isCpu ? 1.75 : 2.15 * charPhys.turnScale * boardPhys.turnMultiplier) * carvePower;
-      r.lean = THREE.MathUtils.lerp(r.lean, steer * carvePower, dt * 10);
+      const fx = Math.sin(r.yaw);
+      const fz = Math.cos(r.yaw);
+      const downhillSlope = fx * (r.nx || 0) + fz * (r.nz || 0);
+      const slopeSpeedBias = THREE.MathUtils.clamp(downhillSlope, -0.35, 0.55) * (isStarBoard ? 22 : 16);
 
-      // Derecha (steer > 0) reduce yaw; Izquierda (steer < 0) aumenta yaw
-      r.yaw = wrapAngle(r.yaw - steer * turnRate * dt);
-      if (!r.isCpu && assistOn && Math.abs(steer) < 0.08 && r.spinTimer <= 0) {
-        const diffYaw = wrapAngle(curSec.yaw - r.yaw);
-        r.yaw = wrapAngle(r.yaw + diffYaw * Math.min(1, dt * 1.65));
-      } else if (!r.isCpu && r.spinTimer <= 0) {
-        const diffFromSec = wrapAngle(r.yaw - curSec.yaw);
-        if (Math.abs(diffFromSec) > 1.25) {
-          r.yaw = wrapAngle(curSec.yaw + Math.sign(diffFromSec) * 1.25);
+      if (r.hitMode !== 'none' || r.spinTimer > 0) {
+        r.vx *= Math.exp(-dt * 2.6);
+        r.vz *= Math.exp(-dt * 2.6);
+        r.speed = Math.hypot(r.vx, r.vz);
+        steer = 0;
+      } else {
+        const activeTuckBoost = r.tucking ? 4.6 : 0;
+        const freezeScale = r.freezeTimer > 0 ? 0.52 : 1;
+        const baseSpd =
+          ((r.isCpu ? 32 * botFactor : boardPhys.topSpeed + charPhys.speedBonus + activeTuckBoost) + slopeSpeedBias) *
+          (onIce ? 1.14 : 1) *
+          (onSlow ? 0.72 : onEdge ? 0.84 : 1) *
+          freezeScale;
+        const targetSpd = Math.max(10, r.boostTimer > 0 ? baseSpd + 14.5 : baseSpd);
+        r.speed = THREE.MathUtils.lerp(r.speed, targetSpd, dt * (onIce ? 1.85 : isGrounded ? 3.1 : 0.7));
+
+        const turnRate =
+          (r.isCpu ? 1.75 : (2.25 * charPhys.turnScale * boardPhys.turnMultiplier * (manualCarve ? 1.18 : 1))) *
+          carvePower *
+          (isGrounded ? 1 : 0.52);
+        r.lean = THREE.MathUtils.lerp(r.lean, steer * carvePower, dt * 10);
+        r.yaw = wrapAngle(r.yaw - steer * turnRate * dt);
+
+        if (!r.isCpu && assistOn && Math.abs(steer) < 0.08) {
+          const diffYaw = wrapAngle(curSec.yaw - r.yaw);
+          r.yaw = wrapAngle(r.yaw + diffYaw * Math.min(1, dt * 1.65));
+        } else if (!r.isCpu) {
+          const diffFromSec = wrapAngle(r.yaw - curSec.yaw);
+          if (Math.abs(diffFromSec) > 1.32) {
+            r.yaw = wrapAngle(curSec.yaw + Math.sign(diffFromSec) * 1.32);
+          }
         }
+
+        // Vector lateral carve/grip siguiendo lateralDeceleration de race_player_movement.c
+        const goalVx = Math.sin(r.yaw) * r.speed;
+        const goalVz = Math.cos(r.yaw) * r.speed;
+        const gripRate = isGrounded ? (onIce ? 3.2 : (6.5 + boardPhys.grip * 5.2)) : 1.8;
+        const blend = 1 - Math.exp(-dt * gripRate);
+        r.vx = THREE.MathUtils.lerp(r.vx, goalVx, blend);
+        r.vz = THREE.MathUtils.lerp(r.vz, goalVz, blend);
       }
 
       const prevX = r.x;
       const prevZ = r.z;
-      const nextX = prevX + Math.sin(r.yaw) * r.speed * dt;
-      const nextZ = prevZ + Math.cos(r.yaw) * r.speed * dt;
+      const nextX = prevX + r.vx * dt;
+      const nextZ = prevZ + r.vz * dt;
 
       let gnd = world.sampleGround(nextX, nextZ, r.sectorIdx);
       const wall = world.constrainEdges(nextX, nextZ, r.y);
@@ -1914,6 +2165,17 @@ export async function mountSnowboardKidsWebGL({
       let finalZ = wall ? wall.z : nextZ;
       if (wall) {
         gnd = world.sampleGround(finalX, finalZ, r.sectorIdx) || gnd;
+        const nLen = Math.hypot(wall.normX, wall.normZ) || 1;
+        const wnx = wall.normX / nLen;
+        const wnz = wall.normZ / nLen;
+        const vn = r.vx * wnx + r.vz * wnz;
+        if (vn < 0) {
+          r.vx -= wnx * vn * 1.25;
+          r.vz -= wnz * vn * 1.25;
+          if (!assistOn && !r.isCpu && vn < -22 && r.hitMode === 'none') {
+            triggerRiderHit(r, 'crash', r.yaw);
+          }
+        }
         if (assistOn && !r.isCpu) {
           const d = wrapAngle(curSec.yaw - r.yaw);
           r.yaw = wrapAngle(r.yaw + d * Math.min(1, dt * 4.5));
@@ -1926,12 +2188,17 @@ export async function mountSnowboardKidsWebGL({
         r.y = gnd.y;
         r.sectorIdx = gnd.secId;
         r.surfaceType = gnd.st;
+        r.nx = gnd.nx ?? 0;
+        r.ny = gnd.ny ?? 1;
+        r.nz = gnd.nz ?? 0;
       } else {
         // Guardrail seguro hacia centro del siguiente sector si salió de todos los triángulos
         r.x = THREE.MathUtils.lerp(nextX, curSec.c[0], 0.35);
         r.z = THREE.MathUtils.lerp(nextZ, curSec.c[2], 0.35);
         r.y = curSec.c[1];
         r.yaw = wrapAngle(r.yaw + wrapAngle(curSec.yaw - r.yaw) * 0.45);
+        r.vx = Math.sin(r.yaw) * r.speed * 0.8;
+        r.vz = Math.cos(r.yaw) * r.speed * 0.8;
       }
 
       const secNow = sectors[r.sectorIdx] || curSec;
@@ -1944,17 +2211,59 @@ export async function mountSnowboardKidsWebGL({
         if (!r.isCpu) audio.playBoost();
       }
 
-      if (r.yOffset <= 0.05 && wantsJump && r.spinTimer <= 0) {
-        r.vy = 11.2;
+      if (isGrounded && wantsJump && !disabledControl) {
+        const rampPop = downhillSlope > 0.14 ? 2.2 : 0;
+        r.vy = 11.8 + rampPop + r.jumpCharge * 1.4;
+        r.yOffset = 0.08;
+        r.trickClip = 0;
+        r.trickYaw = 0;
+        r.trickFlipX = 0;
+        r.trickSpin = 0;
+        r.animTime = 0;
         if (!r.isCpu) audio.playJump();
       }
+      if (!r.isCpu && !disabledControl && r.yOffset > 0.45 && trickInput && r.trickClip === 0) {
+        const pickIdx = Math.floor((Math.abs(steer) * 5 + (tuck ? 3 : 0) + r.lap + Math.floor(raceElapsed * 10)) % AERIAL_TRICK_CLIPS.length);
+        r.trickClip = AERIAL_TRICK_CLIPS[pickIdx];
+        r.trickSpin = steer !== 0 ? Math.sign(steer) * 9.5 : tuck ? 8.5 : 7.5;
+        r.animTime = 0;
+        audio.playCoin();
+      }
       if (r.yOffset > 0 || r.vy > 0) {
+        const boardAirGrav = isFeatherBoard ? 0.56 : isStarBoard ? 1.1 : boardPhys.gravityScale;
         r.yOffset += r.vy * dt;
-        r.vy -= 26 * charPhys.aerialGravityScale * boardPhys.gravityScale * dt;
+        r.vy -= 25.5 * charPhys.aerialGravityScale * boardAirGrav * dt;
+        if (r.trickClip > 0) {
+          if (r.trickClip >= 35) {
+            r.trickFlipX += r.trickSpin * dt;
+          } else {
+            r.trickYaw += r.trickSpin * dt;
+          }
+        }
         if (r.yOffset <= 0) {
           r.yOffset = 0;
           r.vy = 0;
+          if (r.trickClip > 0 && r.hitMode === 'none') {
+            r.boostTimer = Math.max(r.boostTimer, 0.9);
+            r.coinScore += 15;
+            if (!r.isCpu) {
+              audio.playBoost();
+              showBanner('✨ ¡TRUCO LIMPIO!', 850);
+            }
+          }
+          r.trickClip = 0;
+          r.trickSpin = 0;
+          r.trickYaw = 0;
+          r.trickFlipX = 0;
         }
+      }
+
+      const poseKey = getRiderPoseKey(r);
+      if (poseKey !== r.prevAnimKey) {
+        r.prevAnimKey = poseKey;
+        r.animTime = 0;
+      } else {
+        r.animTime += dt;
       }
 
       for (const bp of scenery.boostPads) {
@@ -2057,36 +2366,90 @@ export async function mountSnowboardKidsWebGL({
       }
     }
 
+    // Separación elástica entre corredores (choques laterales cuerpo a cuerpo)
+    for (let a = 0; a < riders.length; a += 1) {
+      for (let b = a + 1; b < riders.length; b += 1) {
+        const ra = riders[a];
+        const rb = riders[b];
+        if (ra.ghostTimer > 0 || rb.ghostTimer > 0) continue;
+        if (Math.abs(ra.yOffset - rb.yOffset) > 1.4) continue;
+        const dx = rb.x - ra.x;
+        const dz = rb.z - ra.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist > 0.05 && dist < 1.55) {
+          const push = (1.55 - dist) * 0.5;
+          const nx = dx / dist;
+          const nz = dz / dist;
+          ra.x -= nx * push;
+          ra.z -= nz * push;
+          rb.x += nx * push;
+          rb.z += nz * push;
+          ra.vx -= nx * 3.2;
+          ra.vz -= nz * 3.2;
+          rb.vx += nx * 3.2;
+          rb.vz += nz * 3.2;
+        }
+      }
+    }
+
     for (let i = projectiles.length - 1; i >= 0; i -= 1) {
       const p = projectiles[i];
       p.life -= dt;
+      p.age = (p.age || 0) + dt;
       if (p.homingTargetIdx >= 0) {
         const tgt = riders[p.homingTargetIdx];
         if (tgt) {
           const desired = Math.atan2(tgt.x - p.mesh.position.x, tgt.z - p.mesh.position.z);
-          p.yaw = wrapAngle(p.yaw + wrapAngle(desired - p.yaw) * Math.min(1, dt * 8));
+          const turnCap = (p.type === 2 ? 2.4 : 4.6) * dt;
+          const delta = wrapAngle(desired - p.yaw);
+          p.yaw = wrapAngle(p.yaw + THREE.MathUtils.clamp(delta, -turnCap, turnCap));
         }
       }
       p.mesh.position.x += Math.sin(p.yaw) * p.speed * dt;
       p.mesh.position.z += Math.cos(p.yaw) * p.speed * dt;
       const gndP = world.sampleGround(p.mesh.position.x, p.mesh.position.z, -1);
-      if (gndP) p.mesh.position.y = gndP.y + 1.05;
 
       let hit = false;
-      for (const r of riders) {
-        if (r.index === p.casterIdx) continue;
-        if (r.ghostTimer > 0) continue;
-        if (Math.hypot(r.x - p.mesh.position.x, r.z - p.mesh.position.z) < 2.4) {
-          hit = true;
-          if (p.type === 2) {
-            spawnBombBlast(p.mesh.position, p.casterIdx, assistOn);
+      if (p.type === 2) {
+        p.vy -= 26 * dt;
+        p.mesh.position.y += p.vy * dt;
+        p.mesh.rotation.z += dt * 7;
+        if (gndP && p.mesh.position.y <= gndP.y + 0.55) {
+          if (p.bounces > 0) {
+            p.bounces -= 1;
+            p.mesh.position.y = gndP.y + 0.56;
+            p.vy = 5.4;
+            p.speed *= 0.72;
           } else {
-            r.spinTimer = 1.45;
-            r.speed *= 0.42;
-            audio.playSpinout();
+            p.mesh.position.y = gndP.y + 0.5;
+            hit = true;
           }
-          break;
         }
+      } else if (gndP) {
+        p.mesh.position.y = gndP.y + 1.05;
+      }
+
+      if (!hit) {
+        for (const r of riders) {
+          if (r.index === p.casterIdx) continue;
+          if (r.ghostTimer > 0) continue;
+          if (Math.hypot(r.x - p.mesh.position.x, r.z - p.mesh.position.z) < 2.45) {
+            hit = true;
+            if (p.type === 2) {
+              spawnBombBlast(p.mesh.position, p.casterIdx, assistOn);
+            } else if (p.type === 3) {
+              triggerRiderHit(r, 'launch', p.yaw);
+            } else if (p.type === 4) {
+              r.freezeTimer = 2.6;
+              triggerRiderHit(r, 'spinout', p.yaw);
+            } else {
+              triggerRiderHit(r, 'spinout', p.yaw);
+            }
+            break;
+          }
+        }
+      } else if (p.type === 2) {
+        spawnBombBlast(p.mesh.position, p.casterIdx, assistOn);
       }
       if (hit || p.life <= 0) {
         if (p.type === 2 && !hit) spawnBombBlast(p.mesh.position, p.casterIdx, assistOn);
@@ -2103,9 +2466,7 @@ export async function mountSnowboardKidsWebGL({
         if (h.assistOn && h.ownerIdx === 0 && r.index === 0) continue;
         if (r.ghostTimer > 0) continue;
         if (Math.hypot(r.x - h.x, r.z - h.z) < 2.2) {
-          r.spinTimer = 1.35;
-          r.speed *= 0.45;
-          audio.playSpinout();
+          triggerRiderHit(r, 'launch', r.yaw);
           removed = true;
           break;
         }
@@ -2167,6 +2528,7 @@ export async function mountSnowboardKidsWebGL({
         x: p0.x,
         y: p0.y,
         z: p0.z,
+        yOffset: p0.yOffset,
         s: p0.s,
         yaw: p0.yaw,
         speed: p0.speed,
@@ -2177,6 +2539,11 @@ export async function mountSnowboardKidsWebGL({
         shotCount: p0.shotCount,
         itemType: p0.itemType,
         spinTimer: p0.spinTimer,
+        hitMode: p0.hitMode,
+        tucking: p0.tucking,
+        trickClip: p0.trickClip,
+        throwTimer: p0.throwTimer,
+        invulnTimer: p0.invulnTimer,
         boostTimer: p0.boostTimer,
         ghostTimer: p0.ghostTimer,
       },
@@ -2185,6 +2552,7 @@ export async function mountSnowboardKidsWebGL({
         character: r.character?.name,
         s: r.s,
         spinTimer: r.spinTimer,
+        hitMode: r.hitMode,
         rank: r.rank,
       })),
       triggerTestBox: (variant = 0) => {
@@ -2207,10 +2575,12 @@ export async function mountSnowboardKidsWebGL({
         r1.z = p0.z + Math.cos(p0.yaw) * 3.0;
         r1.y = p0.y;
         r1.spinTimer = 0;
+        r1.hitMode = 'none';
+        r1.invulnTimer = 0;
         r1.ghostTimer = 0;
         syncRiderWorldTransform(r1);
         spawnBombBlast({ x: r1.x, y: r1.y, z: r1.z }, 0, settings.studentAssist);
-        return { p0Spin: p0.spinTimer, p1Spin: r1.spinTimer };
+        return { p0Spin: p0.spinTimer, p0HitMode: p0.hitMode, p1Spin: r1.spinTimer, p1HitMode: r1.hitMode };
       },
       triggerFinishLap: () => {
         session.answeredCount = Math.max(session.answeredCount, settings.totalQuestions);

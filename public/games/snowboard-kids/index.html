@@ -10,8 +10,8 @@
     <main class="stage" aria-label="Snowboard Kids 3D">
       <canvas id="canvas" oncontextmenu="event.preventDefault()" tabindex="-1"></canvas>
 
-      <!-- Pantalla bloqueante de precarga (descarga, texturas HD y compilación 3D) -->
-      <section id="preloader" class="preloader" aria-label="Cargando Snowboard Kids 3D" aria-busy="true">
+      <!-- Pantalla bloqueante de precarga para iPad/móviles (descarga, texturas HD y compilación 3D) -->
+      <section id="preloader" class="preloader" hidden aria-label="Cargando Snowboard Kids 3D" aria-busy="false">
         <div class="preloader-card">
           <div class="preloader-top">
             <span id="preloader-badge" class="badge badge-n64">3D Universal</span>

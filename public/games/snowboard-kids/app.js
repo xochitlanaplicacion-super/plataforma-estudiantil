@@ -85,10 +85,9 @@
     /\b(iPad|iPhone|iPod)\b/i.test(navigator.userAgent) ||
     (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1);
   const isAndroidMobile = /\bAndroid\b/i.test(navigator.userAgent);
-  const isLowMemDevice = typeof navigator.deviceMemory === 'number' && navigator.deviceMemory > 0 && navigator.deviceMemory < 6;
-  const preferOriginalWebGL = isAppleMobile || isAndroidMobile || isLowMemDevice;
+  const preferOriginalWebGL = isAppleMobile || isAndroidMobile;
   const urlEnginePref = new URLSearchParams(window.location.search).get('engine');
-  let touchOverlayVisible = hasTouchInput;
+  let touchOverlayVisible = isCoarsePointer || preferOriginalWebGL;
   let shaderTimer = null;
   let activeEngineMode = null; // 'wasm' | 'webgl'
   let abortedToWebgl = false;
@@ -211,13 +210,35 @@
   }
 
   // --- Diagnóstico WebGPU / Aislamiento COOP+COEP ---
-  function failBoot(message) {
+  function failBoot(message, { offerWebglFallback = false, offerReload = false } = {}) {
     if (preloaderEl) {
       preloaderEl.hidden = true;
       preloaderEl.setAttribute('aria-busy', 'false');
     }
     statusEl.textContent = message;
     statusEl.className = 'failed';
+    if (offerReload || offerWebglFallback) {
+      statusEl.append(document.createElement('br'));
+      if (offerReload) {
+        const reloadBtn = document.createElement('button');
+        reloadBtn.type = 'button';
+        reloadBtn.textContent = 'Recargar juego';
+        reloadBtn.onclick = () => location.reload();
+        statusEl.append(reloadBtn);
+      }
+      if (offerWebglFallback) {
+        const webglBtn = document.createElement('button');
+        webglBtn.type = 'button';
+        webglBtn.textContent = 'Usar modo 3D WebGL alternativo';
+        if (offerReload) webglBtn.style.marginLeft = '8px';
+        webglBtn.onclick = () => {
+          statusEl.className = '';
+          statusEl.textContent = '';
+          void startWebGLMode('Iniciando modo 3D WebGL alternativo…');
+        };
+        statusEl.append(webglBtn);
+      }
+    }
   }
 
   // Aviso específico Firefox Windows + Intel GPU (como en shell.html upstream)
@@ -247,22 +268,13 @@
   // --- Progreso y caché de shaders RT64 ---
   function maybeFinishWasmPreloader() {
     if (activeEngineMode !== 'wasm' || abortedToWebgl) return;
-    if (wasmShadersBuilt && (wasmRomHandled || window.Module?.gameRunning)) {
+    if (preloaderEl && !preloaderEl.hidden && wasmShadersBuilt && (wasmRomHandled || window.Module?.gameRunning)) {
       finishPreloader();
     }
   }
 
   function shaderProgress(done, count, fraction) {
     if (abortedToWebgl) return;
-    if (activeEngineMode === 'wasm' && !preloaderDone && count > 0) {
-      const f = Math.max(0, Math.min(1, fraction || done / count));
-      setPreloaderProgress(
-        0.78 + f * 0.21,
-        `Compilando shaders WebGPU (${done}/${count})…`,
-        preloaderBytesEl?.textContent || '',
-        'N64 3D · WebGPU',
-      );
-    }
     if (done >= count) {
       wasmShadersBuilt = true;
       if (shaderTimer) {
@@ -278,7 +290,9 @@
       shaderTimer = {
         start: performance.now(),
         show: setTimeout(() => {
-          if (preloaderDone) shadersEl.hidden = false;
+          if (!preloaderEl || preloaderEl.hidden || preloaderDone) {
+            shadersEl.hidden = false;
+          }
         }, 900),
         tick: setInterval(() => shaderTimer?.render(), 450),
         render() {
@@ -502,34 +516,26 @@
     },
     plumeWebGPUDeviceLostForGood(err) {
       document.exitPointerLock?.();
-      if (!session.inRace && activeEngineMode !== 'webgl') {
-        void startWebGLMode('WebGPU se detuvo; iniciando modo 3D WebGL universal…');
-        return;
-      }
       const suffix = err?.message ? ' (' + err.message.replace(/\.$/, '') + ')' : '';
-      failBoot('Se detuvieron los gráficos WebGPU' + suffix + '.\nCambia al modo WebGL universal o recarga la página.');
-      const fallbackBtn = document.createElement('button');
-      fallbackBtn.type = 'button';
-      fallbackBtn.textContent = 'Usar modo WebGL universal';
-      fallbackBtn.onclick = () => {
-        statusEl.className = '';
-        statusEl.textContent = '';
-        void startWebGLMode('Cambiando a modo 3D WebGL universal…');
-      };
-      statusEl.append(document.createElement('br'), fallbackBtn);
+      failBoot('Se detuvieron los gráficos WebGPU' + suffix + '.\nRecarga la página para continuar.', {
+        offerReload: true,
+        offerWebglFallback: true,
+      });
     },
     onAbort(reason) {
       if (abortedToWebgl) return;
-      if (!session.inRace && activeEngineMode !== 'webgl') {
-        void startWebGLMode('Motor N64 no compatible aquí; activando modo 3D WebGL universal…');
-        return;
-      }
       const msg = String(reason || '');
       if (msg.includes('No WebGPU adapter')) {
-        void startWebGLMode('Sin adaptador WebGPU; activando modo 3D WebGL universal…');
+        failBoot(
+          'Tu navegador expone WebGPU pero no detectó un adaptador gráfico compatible.\nEn Chrome de Linux habilita Vulkan/WebGPU o usa Chrome/Edge con aceleración por hardware.',
+          { offerReload: true, offerWebglFallback: true },
+        );
         return;
       }
-      failBoot('El motor N64 se detuvo: ' + msg);
+      failBoot('El emulador N64 se detuvo: ' + msg, {
+        offerReload: true,
+        offerWebglFallback: true,
+      });
     },
     rt64ShaderProgress: shaderProgress,
     rt64LearnedShaders: learnedShaders,
@@ -683,10 +689,10 @@
     if (!session.inRace) {
       hudObjectiveEl.textContent =
         activeEngineMode === 'webgl'
-          ? 'Preparando pista 3D universal…'
+          ? 'Elige pista, personaje y tabla para empezar'
           : window.Module.gameRunning
-            ? 'Elige personaje, mapa y tabla para comenzar'
-            : 'Iniciando Snowboard Kids 3D…';
+            ? 'Elige personaje, mapa y modo en el juego para comenzar'
+            : 'Carga tu ROM .z64 / .zip para empezar';
     } else if (session.answeredCount < total) {
       const rem = total - session.answeredCount;
       hudObjectiveEl.textContent = `Faltan ${rem} ${rem === 1 ? 'pregunta' : 'preguntas'} en cajas antes de la meta`;
@@ -1542,6 +1548,7 @@
   async function startWebGLMode(reasonText) {
     if (activeEngineMode === 'webgl' && webglHandle) return;
     abortedToWebgl = true;
+    abortedToWebgl = true;
     activeEngineMode = 'webgl';
     window.__sbkEngineMode = 'webgl';
     statusEl.className = '';
@@ -1576,13 +1583,13 @@
       userSelection.courseKey = initialCourseKey;
 
       const assets = [
-        { key: 'core', url: '/games/snowboard-kids/vendor/three.core.js', expected: 1560000, cacheName: 'sbk-webgl-v4' },
-        { key: 'three', url: '/games/snowboard-kids/vendor/three.module.js', expected: 660000, cacheName: 'sbk-webgl-v4' },
-        { key: 'decoder', url: '/games/snowboard-kids/n64-rom-decoder.js', expected: 21000, cacheName: 'sbk-webgl-v4' },
-        { key: 'builder', url: '/games/snowboard-kids/n64-scene-builder.js', expected: 13000, cacheName: 'sbk-webgl-v4' },
-        { key: 'layout', url: '/games/snowboard-kids/n64-rom-layout.json', expected: 9000, cacheName: 'sbk-webgl-v4' },
-        { key: 'game', url: '/games/snowboard-kids/webgl-game.js', expected: 74000, cacheName: 'sbk-webgl-v4' },
-        { key: 'roster', url: '/games/snowboard-kids/roster-data.json', expected: 28000, cacheName: 'sbk-webgl-v4' },
+        { key: 'core', url: '/games/snowboard-kids/vendor/three.core.js', expected: 1560000, cacheName: 'sbk-webgl-v5' },
+        { key: 'three', url: '/games/snowboard-kids/vendor/three.module.js', expected: 660000, cacheName: 'sbk-webgl-v5' },
+        { key: 'decoder', url: '/games/snowboard-kids/n64-rom-decoder.js', expected: 21000, cacheName: 'sbk-webgl-v5' },
+        { key: 'builder', url: '/games/snowboard-kids/n64-scene-builder.js', expected: 13000, cacheName: 'sbk-webgl-v5' },
+        { key: 'layout', url: '/games/snowboard-kids/n64-rom-layout.json', expected: 9000, cacheName: 'sbk-webgl-v5' },
+        { key: 'game', url: '/games/snowboard-kids/webgl-game.js', expected: 74000, cacheName: 'sbk-webgl-v5' },
+        { key: 'roster', url: '/games/snowboard-kids/roster-data.json', expected: 28000, cacheName: 'sbk-webgl-v5' },
         { key: 'course', url: `/games/snowboard-kids/courses/${initialCourseKey}.json`, expected: 85000, cacheName: 'sbk-webgl-courses-v2' },
       ];
       const totalExpected = assets.reduce((sum, a) => sum + a.expected, 0) + 8388608;
@@ -1682,120 +1689,76 @@
   async function startWasmMode() {
     activeEngineMode = 'wasm';
     window.__sbkEngineMode = 'wasm';
-    if (btnSwitchWebglEl) {
-      btnSwitchWebglEl.hidden = false;
-      btnSwitchWebglEl.onclick = () => {
-        void startWebGLMode('Cambiando a modo 3D WebGL universal…');
-      };
+    abortedToWebgl = false;
+    if (btnCustomize) btnCustomize.hidden = true;
+    if (btnResultsCustomize) btnResultsCustomize.hidden = true;
+    if (btnSwitchWebglEl) btnSwitchWebglEl.hidden = true;
+    if (preloaderEl) {
+      preloaderEl.hidden = true;
+      preloaderEl.setAttribute('aria-busy', 'false');
+    }
+    updateHud();
+
+    if (!window.crossOriginIsolated) {
+      failBoot(
+        'Esta página requiere aislamiento cross-origin para ejecutar los hilos WebAssembly de N64.\nRecarga una vez o revisa los encabezados COOP/COEP del servidor.',
+        { offerReload: true, offerWebglFallback: true },
+      );
+      return;
+    }
+    if (!navigator.gpu) {
+      failBoot(
+        'Este navegador no soporta WebGPU.\nUsa Google Chrome o Microsoft Edge actualizado (en escritorio) para jugar Snowboard Kids N64 original con tu ROM .z64 / .zip.',
+        { offerWebglFallback: true },
+      );
+      return;
     }
 
+    statusEl.className = '';
+    statusEl.textContent = 'Iniciando motor Nintendo 64 WebAssembly + WebGPU…';
+
     try {
-      const adapter = await Promise.resolve(navigator.gpu?.requestAdapter?.());
+      const adapter = await Promise.resolve(navigator.gpu.requestAdapter?.());
       if (!adapter) {
-        await startWebGLMode('Sin adaptador WebGPU; usando modo 3D WebGL universal…');
+        failBoot(
+          'Tu navegador expone WebGPU pero no detectó un adaptador gráfico compatible.\nEn Chrome de Linux abre chrome://flags/#enable-vulkan (Vulkan) y chrome://flags/#enable-unsafe-webgpu (Unsafe WebGPU Support), pon ambas en Enabled y cierra todas las ventanas de Chrome antes de volver a abrirlo.',
+          { offerReload: true, offerWebglFallback: true },
+        );
         return;
       }
       const isSoftwareFallback =
         String(adapter.info?.architecture || '').toLowerCase() === 'swiftshader' ||
         adapter.info?.isFallbackAdapter === true;
       if (isSoftwareFallback) {
-        await startWebGLMode('Gráficos por software detectados; usando modo 3D WebGL universal…');
+        failBoot(
+          'WebGPU inició en modo software (SwiftShader), demasiado lento para N64 3D.\nEn Chrome de Linux activa también chrome://flags/#enable-vulkan (Vulkan) además de chrome://flags/#enable-unsafe-webgpu y cierra todas las ventanas de Chrome antes de reabrir.',
+          { offerReload: true, offerWebglFallback: true },
+        );
         return;
       }
-      if (abortedToWebgl) return;
-
-      setPreloaderProgress(0.03, 'Descargando motor N64 WebGPU y texturas…', '0.0 / 26.2 MB', 'N64 3D · WebGPU');
-      const wasmFiles = [
-        { key: 'SnowboardKidsRecompiled.wasm', url: '/games/snowboard-kids/wasm/SnowboardKidsRecompiled.wasm', mime: 'application/wasm', expected: 11300000 },
-        { key: 'SnowboardKidsRecompiled.data', url: '/games/snowboard-kids/wasm/SnowboardKidsRecompiled.data', mime: 'application/octet-stream', expected: 6410000 },
-      ];
-      const totalExpected = 11300000 + 6410000 + 8388608;
-      let loadedAcc = 0;
-      const blobUrls = {};
-
-      for (const wf of wasmFiles) {
-        if (abortedToWebgl) return;
-        const buf = await fetchCachedStream(wf.url, {
-          cacheName: 'sbk-wasm-v2',
-          expectedSize: wf.expected,
-          storeInCache: true,
-          onBytes: (got, fileTot) => {
-            if (abortedToWebgl) return;
-            const cur = loadedAcc + got;
-            setPreloaderProgress(
-              0.03 + Math.min(1, cur / totalExpected) * 0.45,
-              'Descargando y guardando motor N64 WebAssembly…',
-              `${formatMb(cur)} / ${formatMb(totalExpected)}`,
-              'N64 3D · WebGPU',
-            );
-          },
-        });
-        loadedAcc += buf.byteLength || wf.expected;
-        blobUrls[wf.key] = URL.createObjectURL(new Blob([buf], { type: wf.mime }));
-      }
-
-      if (abortedToWebgl) return;
-      try {
-        prefetchedRomBuffer = await loadPrivateRomBuffer({
-          onBytes: (got) => {
-            if (abortedToWebgl) return;
-            const cur = loadedAcc + got;
-            setPreloaderProgress(
-              0.48 + Math.min(1, got / 8388608) * 0.28,
-              'Cargando datos y mundo 3D…',
-              `${formatMb(cur)} / ${formatMb(totalExpected)}`,
-              'N64 3D · WebGPU',
-            );
-          },
-        });
-      } catch {
-        prefetchedRomBuffer = null;
-      }
-
-      if (abortedToWebgl) return;
-      const origLocate = window.Module.locateFile;
-      window.Module.locateFile = (p) => blobUrls[p] || origLocate(p);
-      setPreloaderProgress(0.78, 'Inicializando WebGPU y shaders N64…', `${formatMb(totalExpected)} listos`, 'N64 3D · WebGPU');
 
       const script = document.createElement('script');
       script.src = '/games/snowboard-kids/wasm/SnowboardKidsRecompiled.js';
       script.async = true;
       script.onerror = () => {
-        if (!abortedToWebgl) void startWebGLMode('Error al cargar WebAssembly; cambiando a modo WebGL…');
+        failBoot(
+          'No fue posible cargar el motor Nintendo 64 WebAssembly.\nRecarga la página o usa el modo 3D WebGL alternativo.',
+          { offerReload: true, offerWebglFallback: true },
+        );
       };
       document.body.appendChild(script);
     } catch {
-      if (!abortedToWebgl) {
-        await startWebGLMode('Activando modo 3D WebGL universal…');
-      }
+      failBoot(
+        'No fue posible inicializar WebGPU en este navegador.\nUsa Chrome o Edge actualizado con aceleración por hardware habilitada.',
+        { offerReload: true, offerWebglFallback: true },
+      );
     }
   }
 
-  const onWasmCrashFallback = () => {
-    if (activeEngineMode === 'wasm' && !abortedToWebgl && !window.Module?.gameRunning) {
-      void startWebGLMode('Cambiando a gráficos originales N64 en WebGL2…');
-    }
-  };
-  window.addEventListener('error', (ev) => {
-    const msg = String(ev?.message || '');
-    if (/WebAssembly|Out of memory|could not allocate|SharedArrayBuffer|RT64/i.test(msg)) {
-      onWasmCrashFallback();
-    }
-  });
-  window.addEventListener('unhandledrejection', (ev) => {
-    const msg = String(ev?.reason?.message || ev?.reason || '');
-    if (/WebAssembly|Out of memory|could not allocate|WebGPU|GPUAdapter/i.test(msg)) {
-      onWasmCrashFallback();
-    }
-  });
+  const shouldUseMobileWebGL =
+    urlEnginePref === 'webgl' || (preferOriginalWebGL && urlEnginePref !== 'wasm');
 
-  const canTryWasm =
-    urlEnginePref !== 'webgl' &&
-    window.crossOriginIsolated &&
-    Boolean(navigator.gpu) &&
-    (!preferOriginalWebGL || urlEnginePref === 'wasm');
-
-  if (canTryWasm) {
+  if (!shouldUseMobileWebGL) {
     void startWasmMode();
   } else {
     void startWebGLMode(
@@ -1803,9 +1766,7 @@
         ? 'iPad/iPhone detectado: cargando gráficos originales N64 en WebGL2…'
         : isAndroidMobile
           ? 'Móvil Android detectado: cargando gráficos originales N64 en WebGL2…'
-          : urlEnginePref === 'webgl'
-            ? 'Iniciando gráficos originales N64 en WebGL2…'
-            : 'Cargando gráficos originales N64 en WebGL2 compatible…',
+          : 'Iniciando gráficos originales N64 en WebGL2…',
     );
   }
 })();
