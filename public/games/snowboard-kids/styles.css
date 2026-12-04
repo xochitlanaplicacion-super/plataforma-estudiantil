@@ -65,6 +65,16 @@ p {
   touch-action: none;
 }
 
+.stage.stage-native-webgl2 {
+  display: grid;
+  place-items: center;
+}
+
+.stage.stage-native-webgl2 #canvas {
+  width: min(100dvw, calc(100dvh * 4 / 3));
+  height: min(100dvh, calc(100dvw * 3 / 4));
+}
+
 #status {
   position: fixed;
   inset-inline: 16px;

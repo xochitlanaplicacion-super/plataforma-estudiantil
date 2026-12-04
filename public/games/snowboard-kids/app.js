@@ -4,6 +4,7 @@
   const gpuEl = document.getElementById('gpu');
   const gpuCloseBtn = document.getElementById('gpu-close');
   let canvasEl = document.getElementById('canvas');
+  const stageEl = canvasEl?.closest('.stage');
 
   const hudQuestionsEl = document.getElementById('hud-questions');
   const hudHitsEl = document.getElementById('hud-hits');
@@ -22,7 +23,12 @@
   const preloaderBytesEl = document.getElementById('preloader-bytes');
   const preloaderNoteEl = document.getElementById('preloader-note');
   const preloaderExitBtn = document.getElementById('preloader-exit');
+  const preloaderRomFileEl = document.getElementById('preloader-rom-file');
+  const btnPreloaderRomEl = document.getElementById('btn-preloader-rom');
   const btnSwitchWebglEl = document.getElementById('btn-switch-webgl');
+  const webglRaceHudEl = document.getElementById('webgl-race-hud');
+  const webglMinimapWrapEl = document.getElementById('webgl-minimap-wrap');
+  const webglRaceBannerEl = document.getElementById('webgl-race-banner');
   const turnEl = document.getElementById('turn');
   const turnCloseBtn = document.getElementById('turn-close');
 
@@ -109,6 +115,7 @@
   let prefetchedRomBuffer = null;
   let wasmShadersBuilt = false;
   let wasmRomHandled = false;
+  let mobileAudioUnlockHook = null;
 
   // --- Pantalla bloqueante de precarga y utilidades de caché ---
   function formatMb(bytes) {
@@ -229,12 +236,12 @@
       if (offerWebglFallback) {
         const webglBtn = document.createElement('button');
         webglBtn.type = 'button';
-        webglBtn.textContent = 'Usar modo 3D WebGL alternativo';
+        webglBtn.textContent = 'Usar modo N64 WebGL2 (sin WebGPU)';
         if (offerReload) webglBtn.style.marginLeft = '8px';
         webglBtn.onclick = () => {
           statusEl.className = '';
           statusEl.textContent = '';
-          void startWebGLMode('Iniciando modo 3D WebGL alternativo…');
+          void startWebGLMode('Iniciando port nativo N64 WebGL2…');
         };
         statusEl.append(webglBtn);
       }
@@ -476,6 +483,9 @@
         }
         touchTimestamp();
       },
+      readState() {
+        return { buttons, axes };
+      },
     };
   }
 
@@ -591,8 +601,9 @@
   const maxStickRadius = 38;
   stickZoneEl.addEventListener('pointerdown', (ev) => {
     ev.preventDefault();
+    mobileAudioUnlockHook?.();
     stickPointerId = ev.pointerId;
-    stickZoneEl.setPointerCapture(ev.pointerId);
+    try { stickZoneEl.setPointerCapture?.(ev.pointerId); } catch {}
     updateStick(ev);
   });
   stickZoneEl.addEventListener('pointermove', (ev) => {
@@ -631,8 +642,9 @@
     const pointerIds = new Set();
     btnEl.addEventListener('pointerdown', (ev) => {
       ev.preventDefault();
+      mobileAudioUnlockHook?.();
       pointerIds.add(ev.pointerId);
-      btnEl.setPointerCapture(ev.pointerId);
+      try { btnEl.setPointerCapture?.(ev.pointerId); } catch {}
       btnEl.classList.add('active');
       virtualGamepad.setButton(buttonIndex, true);
     });
@@ -681,7 +693,7 @@
     btnExit.hidden = !bridgeState.isEmbedded;
     if (preloaderExitBtn) preloaderExitBtn.hidden = !bridgeState.isEmbedded;
     if (hudEngineBadgeEl) {
-      hudEngineBadgeEl.textContent = activeEngineMode === 'webgl' ? '3D WebGL' : 'N64 3D';
+      hudEngineBadgeEl.textContent = activeEngineMode === 'webgl' ? 'N64 WebGL2' : 'N64 3D';
     }
     saveStatusEl.textContent = bridgeState.saveStatus;
     renderLeaderboard(bridgeState.leaderboard);
@@ -689,7 +701,9 @@
     if (!session.inRace) {
       hudObjectiveEl.textContent =
         activeEngineMode === 'webgl'
-          ? 'Elige pista, personaje y tabla para empezar'
+          ? (window.Module.gameRunning
+              ? 'Usa el control táctil o teclado para jugar en los menús N64'
+              : 'Descargando juego original N64…')
           : window.Module.gameRunning
             ? 'Elige personaje, mapa y modo en el juego para comenzar'
             : 'Carga tu ROM .z64 / .zip para empezar';
@@ -983,6 +997,7 @@
     if (resultsDialog.open) resultsDialog.close();
     window.SBKBridge.resetWasm();
     updateHud();
+    syncTouchControlsVisibility();
     canvasEl.focus();
   });
 
@@ -1545,9 +1560,388 @@
     }
   });
 
+  let webgpuWasmRequested = false;
+
+  function verifyN64RomMagic(bytes) {
+    if (!bytes || bytes.byteLength < 4 * 1024 * 1024) return false;
+    const b0 = bytes[0];
+    const b1 = bytes[1];
+    const b2 = bytes[2];
+    const b3 = bytes[3];
+    return (
+      (b0 === 0x80 && b1 === 0x37 && b2 === 0x12 && b3 === 0x40) || // .z64 big-endian
+      (b0 === 0x37 && b1 === 0x80 && b2 === 0x40 && b3 === 0x12) || // .v64 byte-swapped
+      (b0 === 0x40 && b1 === 0x12 && b2 === 0x37 && b3 === 0x80)    // .n64 little-endian
+    );
+  }
+
+  async function extractN64RomBuffer(rawBuf) {
+    if (!rawBuf) {
+      throw new Error('No se recibió el archivo ROM');
+    }
+    const bytes = rawBuf instanceof Uint8Array ? rawBuf : new Uint8Array(rawBuf);
+    if (verifyN64RomMagic(bytes)) {
+      return bytes;
+    }
+
+    // Detectar archivo .zip (PK\x03\x04 / EOCD) y descomprimir el primer .z64/.v64/.n64 válido
+    if (bytes.length >= 22 && bytes[0] === 0x50 && bytes[1] === 0x4b) {
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      let eocdOffset = -1;
+      const minOff = Math.max(0, bytes.length - 65558);
+      for (let i = bytes.length - 22; i >= minOff; i -= 1) {
+        if (view.getUint32(i, true) === 0x06054b50) {
+          eocdOffset = i;
+          break;
+        }
+      }
+
+      let bestEntry = null;
+      if (eocdOffset >= 0) {
+        const entryCount = view.getUint16(eocdOffset + 10, true);
+        let cdPtr = view.getUint32(eocdOffset + 16, true);
+        const decoder = new TextDecoder();
+        for (let idx = 0; idx < entryCount && cdPtr + 46 <= eocdOffset; idx += 1) {
+          if (view.getUint32(cdPtr, true) !== 0x02014b50) break;
+          const method = view.getUint16(cdPtr + 10, true);
+          const compSize = view.getUint32(cdPtr + 20, true);
+          const uncompSize = view.getUint32(cdPtr + 24, true);
+          const nameLen = view.getUint16(cdPtr + 28, true);
+          const extraLen = view.getUint16(cdPtr + 30, true);
+          const commentLen = view.getUint16(cdPtr + 32, true);
+          const localOff = view.getUint32(cdPtr + 42, true);
+          const name = decoder.decode(bytes.subarray(cdPtr + 46, cdPtr + 46 + nameLen));
+          cdPtr += 46 + nameLen + extraLen + commentLen;
+          if (name.endsWith('/')) continue;
+          const looksLikeRom = /\.(z64|v64|n64|rom)$/i.test(name);
+          if (
+            !bestEntry ||
+            (looksLikeRom && !bestEntry.looksLikeRom) ||
+            (looksLikeRom === bestEntry.looksLikeRom && uncompSize > bestEntry.uncompSize)
+          ) {
+            bestEntry = { name, method, compSize, uncompSize, localOff, looksLikeRom };
+          }
+        }
+      } else if (view.getUint32(0, true) === 0x04034b50) {
+        bestEntry = {
+          name: 'rom.z64',
+          method: view.getUint16(8, true),
+          compSize: view.getUint32(18, true),
+          uncompSize: view.getUint32(22, true),
+          localOff: 0,
+          looksLikeRom: true,
+        };
+      }
+
+      if (!bestEntry || view.getUint32(bestEntry.localOff, true) !== 0x04034b50) {
+        throw new Error('Archivo .zip inválido o sin ROM N64 en su interior');
+      }
+      const lNameLen = view.getUint16(bestEntry.localOff + 26, true);
+      const lExtraLen = view.getUint16(bestEntry.localOff + 28, true);
+      const dataStart = bestEntry.localOff + 30 + lNameLen + lExtraLen;
+      const compEnd = Math.min(bytes.length, dataStart + bestEntry.compSize);
+      const compSlice = bytes.subarray(dataStart, compEnd);
+
+      let romOut;
+      if (bestEntry.method === 0) {
+        romOut = compSlice;
+      } else if (bestEntry.method === 8) {
+        if (typeof DecompressionStream !== 'function') {
+          throw new Error('Tu navegador no soporta descomprimir .zip nativo; usa un archivo .z64 o .v64.');
+        }
+        const decompressed = await new Response(
+          new Blob([compSlice]).stream().pipeThrough(new DecompressionStream('deflate-raw')),
+        ).arrayBuffer();
+        romOut = new Uint8Array(decompressed);
+      } else {
+        throw new Error(`Método de compresión ZIP no compatible (${bestEntry.method})`);
+      }
+      if (romOut.byteLength < 4 * 1024 * 1024) {
+        throw new Error('La ROM descomprimida está incompleta');
+      }
+      return romOut;
+    }
+
+    if (bytes.byteLength >= 4 * 1024 * 1024) {
+      return bytes;
+    }
+    throw new Error('Formato ROM N64 no reconocido');
+  }
+
+  async function loadClassicScriptCached(url, cacheName, expectedSize, onBytes) {
+    if (typeof window.createSbkMobileModule === 'function') {
+      onBytes?.(expectedSize, expectedSize);
+      return;
+    }
+    const buf = await fetchCachedStream(url, {
+      cacheName,
+      expectedSize,
+      storeInCache: true,
+      onBytes,
+    });
+    const blobUrl = URL.createObjectURL(new Blob([buf], { type: 'text/javascript' }));
+    try {
+      await new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = blobUrl;
+        script.onload = () => resolve();
+        script.onerror = () => reject(new Error(`No se pudo cargar ${url}`));
+        document.head.appendChild(script);
+      });
+    } finally {
+      URL.revokeObjectURL(blobUrl);
+    }
+    if (typeof window.createSbkMobileModule !== 'function') {
+      throw new Error('El módulo móvil WebAssembly no exportó createSbkMobileModule');
+    }
+  }
+
+  function promptLocalRomFallback() {
+    if (!btnPreloaderRomEl || !preloaderRomFileEl) {
+      return Promise.resolve(null);
+    }
+    btnPreloaderRomEl.hidden = false;
+    return new Promise((resolve) => {
+      const onBtnClick = () => {
+        preloaderRomFileEl.value = '';
+        preloaderRomFileEl.click();
+      };
+      const onFileChange = async () => {
+        const file = preloaderRomFileEl.files?.[0];
+        if (!file) return;
+        btnPreloaderRomEl.removeEventListener('click', onBtnClick);
+        preloaderRomFileEl.removeEventListener('change', onFileChange);
+        btnPreloaderRomEl.hidden = true;
+        setPreloaderProgress(
+          0.82,
+          `Leyendo ${file.name}…`,
+          `${formatMb(file.size)} / ${formatMb(file.size)}`,
+          'N64 Original · WebGL2',
+        );
+        const buf = await file.arrayBuffer();
+        resolve(buf);
+      };
+      btnPreloaderRomEl.addEventListener('click', onBtnClick);
+      preloaderRomFileEl.addEventListener('change', onFileChange);
+    });
+  }
+
+  function createMobileAudioPipeline(M) {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) {
+      return { unlock() {}, pump() {}, destroy() {} };
+    }
+    const srcRate = (typeof M._sbk_web_get_audio_sample_rate === 'function' && M._sbk_web_get_audio_sample_rate()) || 22050;
+    let ctx = null;
+    let gainNode = null;
+    let workletNode = null;
+    let scriptNode = null;
+    let initPromise = null;
+    let destroyed = false;
+
+    // Resampling ring buffer fallback when AudioWorklet isn't available
+    const fbCap = 32768;
+    const fbL = new Float32Array(fbCap);
+    const fbR = new Float32Array(fbCap);
+    let fbRd = 0;
+    let fbWr = 0;
+    let fbFrac = 0;
+    let fbCurL = 0;
+    let fbCurR = 0;
+    let fbNxtL = 0;
+    let fbNxtR = 0;
+
+    function enqueueFallbackPcm(pcmInterleaved) {
+      const n = pcmInterleaved.length >> 1;
+      for (let i = 0; i < n; i += 1) {
+        const idx = fbWr % fbCap;
+        fbL[idx] = pcmInterleaved[i * 2];
+        fbR[idx] = pcmInterleaved[i * 2 + 1];
+        fbWr += 1;
+        if (fbWr - fbRd > fbCap) fbRd = fbWr - fbCap;
+      }
+    }
+
+    async function setupGraph() {
+      if (!ctx || destroyed) return;
+      gainNode = ctx.createGain();
+      gainNode.gain.value = 1;
+      gainNode.connect(ctx.destination);
+
+      if (ctx.audioWorklet && typeof AudioWorkletNode === 'function') {
+        try {
+          const processorCode = `
+            class SbkMobileAudioProc extends AudioWorkletProcessor {
+              constructor() {
+                super();
+                this.cap = 32768;
+                this.l = new Float32Array(this.cap);
+                this.r = new Float32Array(this.cap);
+                this.rd = 0;
+                this.wr = 0;
+                this.srcRate = 22050;
+                this.frac = 0;
+                this.curL = 0;
+                this.curR = 0;
+                this.nxtL = 0;
+                this.nxtR = 0;
+                this.port.onmessage = (e) => {
+                  const d = e.data;
+                  if (!d) return;
+                  if (d.sr) this.srcRate = d.sr;
+                  if (d.pcm) {
+                    const p = d.pcm;
+                    const n = p.length >> 1;
+                    for (let i = 0; i < n; i++) {
+                      const idx = this.wr % this.cap;
+                      this.l[idx] = p[i * 2];
+                      this.r[idx] = p[i * 2 + 1];
+                      this.wr++;
+                      if (this.wr - this.rd > this.cap) {
+                        this.rd = this.wr - this.cap;
+                      }
+                    }
+                  }
+                };
+              }
+              process(inputs, outputs) {
+                const out = outputs[0];
+                const outL = out[0];
+                const outR = out[1] || out[0];
+                const step = this.srcRate / sampleRate;
+                for (let i = 0; i < outL.length; i++) {
+                  while (this.frac >= 1.0 && this.wr > this.rd) {
+                    const idx = this.rd % this.cap;
+                    this.curL = this.nxtL;
+                    this.curR = this.nxtR;
+                    this.nxtL = this.l[idx];
+                    this.nxtR = this.r[idx];
+                    this.rd++;
+                    this.frac -= 1.0;
+                  }
+                  if (this.wr <= this.rd && this.frac >= 1.0) {
+                    this.frac = 0.0;
+                  }
+                  const t = Math.min(1.0, this.frac);
+                  outL[i] = this.curL + (this.nxtL - this.curL) * t;
+                  outR[i] = this.curR + (this.nxtR - this.curR) * t;
+                  this.frac += step;
+                }
+                return true;
+              }
+            }
+            registerProcessor('sbk-mobile-audio', SbkMobileAudioProc);
+          `;
+          const blobUrl = URL.createObjectURL(new Blob([processorCode], { type: 'application/javascript' }));
+          try {
+            await ctx.audioWorklet.addModule(blobUrl);
+          } finally {
+            URL.revokeObjectURL(blobUrl);
+          }
+          if (destroyed) return;
+          workletNode = new AudioWorkletNode(ctx, 'sbk-mobile-audio', {
+            numberOfInputs: 0,
+            numberOfOutputs: 1,
+            outputChannelCount: [2],
+          });
+          workletNode.connect(gainNode);
+          return;
+        } catch {
+          workletNode = null;
+        }
+      }
+
+      if (typeof ctx.createScriptProcessor === 'function') {
+        scriptNode = ctx.createScriptProcessor(1024, 0, 2);
+        scriptNode.onaudioprocess = (ev) => {
+          const outL = ev.outputBuffer.getChannelData(0);
+          const outR = ev.outputBuffer.getChannelData(1);
+          const step = srcRate / ctx.sampleRate;
+          for (let i = 0; i < outL.length; i += 1) {
+            while (fbFrac >= 1 && fbWr > fbRd) {
+              const idx = fbRd % fbCap;
+              fbCurL = fbNxtL;
+              fbCurR = fbNxtR;
+              fbNxtL = fbL[idx];
+              fbNxtR = fbR[idx];
+              fbRd += 1;
+              fbFrac -= 1;
+            }
+            if (fbWr <= fbRd && fbFrac >= 1) fbFrac = 0;
+            const t = Math.min(1, fbFrac);
+            outL[i] = fbCurL + (fbNxtL - fbCurL) * t;
+            outR[i] = fbCurR + (fbNxtR - fbCurR) * t;
+            fbFrac += step;
+          }
+        };
+        scriptNode.connect(gainNode);
+      }
+    }
+
+    function unlock() {
+      if (destroyed) return;
+      if (!ctx) {
+        try {
+          ctx = new AudioCtx({ sampleRate: srcRate, latencyHint: 'interactive' });
+        } catch {
+          ctx = new AudioCtx();
+        }
+        initPromise = setupGraph();
+      }
+      if (ctx.state === 'suspended') {
+        ctx.resume?.().catch(() => {});
+      }
+      void initPromise;
+    }
+
+    function pump() {
+      if (destroyed || typeof M._sbk_web_get_audio_buffered_frames !== 'function') return;
+      const avail = M._sbk_web_get_audio_buffered_frames();
+      if (avail <= 0) return;
+
+      const got = M._sbk_web_read_audio_pcm(Math.min(avail, 4096));
+      if (got <= 0) return;
+
+      if (gainNode && ctx) {
+        const targetGain = quizDialog.open ? 0.2 : resultsDialog.open ? 0.35 : 1.0;
+        if (Math.abs(gainNode.gain.value - targetGain) > 0.01) {
+          gainNode.gain.value = targetGain;
+        }
+      }
+
+      if (!workletNode && !scriptNode) return;
+      const ptr = M._sbk_web_get_audio_pcm_ptr();
+      const copy = new Float32Array(got * 2);
+      copy.set(M.HEAPF32.subarray(ptr >> 2, (ptr >> 2) + got * 2));
+      if (workletNode) {
+        workletNode.port.postMessage({ sr: srcRate, pcm: copy }, [copy.buffer]);
+      } else if (scriptNode) {
+        enqueueFallbackPcm(copy);
+      }
+    }
+
+    function setVisibilityPaused(hidden) {
+      if (!ctx) return;
+      if (hidden && ctx.state === 'running') {
+        ctx.suspend?.().catch(() => {});
+      } else if (!hidden && ctx.state === 'suspended' && !destroyed) {
+        ctx.resume?.().catch(() => {});
+      }
+    }
+
+    function destroy() {
+      destroyed = true;
+      try { workletNode?.disconnect(); } catch {}
+      try { scriptNode?.disconnect(); } catch {}
+      try { gainNode?.disconnect(); } catch {}
+      try { ctx?.close(); } catch {}
+    }
+
+    return { unlock, pump, setVisibilityPaused, destroy };
+  }
+
   async function startWebGLMode(reasonText) {
     if (activeEngineMode === 'webgl' && webglHandle) return;
-    abortedToWebgl = true;
     abortedToWebgl = true;
     activeEngineMode = 'webgl';
     window.__sbkEngineMode = 'webgl';
@@ -1555,12 +1949,18 @@
     statusEl.textContent = '';
     shadersEl.hidden = true;
     if (btnSwitchWebglEl) btnSwitchWebglEl.hidden = true;
-    if (btnCustomize) btnCustomize.hidden = false;
-    if (btnResultsCustomize) btnResultsCustomize.hidden = false;
+    if (btnPreloaderRomEl) btnPreloaderRomEl.hidden = true;
+    if (btnCustomize) btnCustomize.hidden = true;
+    if (btnResultsCustomize) btnResultsCustomize.hidden = true;
+    if (setupScreenEl) setupScreenEl.hidden = true;
+    if (webglRaceHudEl) webglRaceHudEl.hidden = true;
+    if (webglMinimapWrapEl) webglMinimapWrapEl.hidden = true;
+    if (webglRaceBannerEl) webglRaceBannerEl.hidden = true;
+
     if (preloaderTitleEl) preloaderTitleEl.textContent = 'Cargando Snowboard Kids N64…';
     if (preloaderNoteEl) {
       preloaderNoteEl.textContent =
-        'Compatible con iPad, iPhone, Android y PC con los gráficos originales de N64. Descargando pistas, personajes y texturas…';
+        'Port nativo original de Nintendo 64 para iPad, iPhone y Android: mismos menús, pistas, física y audio.';
     }
     if (preloaderEl) {
       preloaderDone = false;
@@ -1569,85 +1969,78 @@
     }
     setPreloaderProgress(
       0.03,
-      reasonText || 'Descargando gráficos originales N64…',
-      '0.0 / 10.7 MB',
+      reasonText || 'Descargando motor nativo N64 WebGL2…',
+      '0.0 / 9.2 MB',
       'N64 Original · WebGL2',
     );
     updateHud();
 
     try {
-      const initialCourseKey =
-        window.SBKBridge?.resolveCourseKey?.(window.SBKBridge?.getState()?.activity?.settings?.course) ||
-        userSelection.courseKey ||
-        'rookie_mountain';
-      userSelection.courseKey = initialCourseKey;
+      const wasmExpected = 775000;
+      const scriptExpected = 41000;
+      const romExpected = 8388608;
+      const totalExpected = scriptExpected + wasmExpected + romExpected;
 
-      const assets = [
-        { key: 'core', url: '/games/snowboard-kids/vendor/three.core.js', expected: 1560000, cacheName: 'sbk-webgl-v5' },
-        { key: 'three', url: '/games/snowboard-kids/vendor/three.module.js', expected: 660000, cacheName: 'sbk-webgl-v5' },
-        { key: 'decoder', url: '/games/snowboard-kids/n64-rom-decoder.js', expected: 21000, cacheName: 'sbk-webgl-v5' },
-        { key: 'builder', url: '/games/snowboard-kids/n64-scene-builder.js', expected: 13000, cacheName: 'sbk-webgl-v5' },
-        { key: 'layout', url: '/games/snowboard-kids/n64-rom-layout.json', expected: 9000, cacheName: 'sbk-webgl-v5' },
-        { key: 'game', url: '/games/snowboard-kids/webgl-game.js', expected: 74000, cacheName: 'sbk-webgl-v5' },
-        { key: 'roster', url: '/games/snowboard-kids/roster-data.json', expected: 28000, cacheName: 'sbk-webgl-v5' },
-        { key: 'course', url: `/games/snowboard-kids/courses/${initialCourseKey}.json`, expected: 85000, cacheName: 'sbk-webgl-courses-v2' },
-      ];
-      const totalExpected = assets.reduce((sum, a) => sum + a.expected, 0) + 8388608;
-      let completedBytes = 0;
+      let gotScript = 0;
+      let gotWasm = 0;
+      let gotRom = 0;
+      const refreshTotalProgress = (phase) => {
+        const cur = gotScript + gotWasm + gotRom;
+        const frac = Math.min(0.84, 0.04 + (cur / Math.max(1, totalExpected)) * 0.8);
+        setPreloaderProgress(
+          frac,
+          phase,
+          `${formatMb(cur)} / ${formatMb(Math.max(cur, totalExpected))}`,
+          'N64 Original · WebGL2',
+        );
+      };
 
-      for (const item of assets) {
-        const buf = await fetchCachedStream(item.url, {
-          cacheName: item.cacheName,
-          expectedSize: item.expected,
+      const [, wasmBuf, serverRomBuf] = await Promise.all([
+        loadClassicScriptCached(
+          '/games/snowboard-kids/mobile-wasm/sbk_mobile.js',
+          'sbk-mobile-wasm-v2',
+          scriptExpected,
+          (loaded) => {
+            gotScript = Math.min(scriptExpected, loaded);
+            refreshTotalProgress('Descargando motor N64 WebAssembly…');
+          },
+        ),
+        fetchCachedStream('/games/snowboard-kids/mobile-wasm/sbk_mobile.wasm', {
+          cacheName: 'sbk-mobile-wasm-v2',
+          expectedSize: wasmExpected,
           storeInCache: true,
-          onBytes: (loaded, fileTotal) => {
-            const cur = completedBytes + loaded;
-            const tot = Math.max(cur, totalExpected - item.expected + fileTotal);
-            const frac = Math.min(1, cur / Math.max(1, tot));
-            setPreloaderProgress(
-              0.04 + frac * 0.34,
-              'Descargando motor 3D y datos N64…',
-              `${formatMb(cur)} / ${formatMb(tot)}`,
-              'N64 Original · WebGL2',
-            );
+          onBytes: (loaded) => {
+            gotWasm = loaded;
+            refreshTotalProgress('Descargando núcleo N64 C/WebGL2…');
           },
-        });
-        completedBytes += buf.byteLength || item.expected;
-        if (item.key === 'roster') {
-          rosterData = decodeJsonBuffer(buf);
-        } else if (item.key === 'layout') {
-          n64LayoutData = decodeJsonBuffer(buf);
-        } else if (item.key === 'course') {
-          const doc = decodeJsonBuffer(buf);
-          courseDocCache.set(initialCourseKey, doc);
-        }
+        }),
+        loadPrivateRomBuffer({
+          onBytes: (loaded) => {
+            gotRom = loaded;
+            refreshTotalProgress('Descargando pistas, personajes y audio N64…');
+          },
+        }).catch(() => null),
+      ]);
+
+      let rawRomBuf = serverRomBuf;
+      if (!rawRomBuf) {
+        setPreloaderProgress(
+          0.78,
+          'Selecciona tu ROM de Snowboard Kids (.zip / .z64 / .v64) para iniciar.',
+          'Esperando archivo…',
+          'N64 Original · WebGL2',
+        );
+        rawRomBuf = await promptLocalRomFallback();
+      }
+      if (!rawRomBuf) {
+        throw new Error('No se pudo obtener la ROM de Snowboard Kids N64');
       }
 
-      // Obtener y guardar en caché el paquete ROM privado del alumno para decodificar modelos/texturas originales N64
-      try {
-        const romBuf = await loadPrivateRomBuffer({
-          onBytes: (got, fileTot) => {
-            const cur = completedBytes + got;
-            const tot = Math.max(cur, totalExpected);
-            setPreloaderProgress(
-              0.38 + Math.min(1, got / Math.max(1, fileTot || 8388608)) * 0.24,
-              'Descargando modelos y texturas originales N64…',
-              `${formatMb(cur)} / ${formatMb(tot)}`,
-              'N64 Original · WebGL2',
-            );
-          },
-        });
-        if (romBuf && n64LayoutData) {
-          const decoderMod = await import('/games/snowboard-kids/n64-rom-decoder.js');
-          n64AssetLoader = new decoderMod.N64AssetLoader(romBuf, n64LayoutData);
-        }
-      } catch {
-        n64AssetLoader = null;
-      }
+      setPreloaderProgress(0.88, 'Extrayendo ROM e inicializando pistas N64…', `${formatMb(totalExpected)} / ${formatMb(totalExpected)}`, 'N64 Original · WebGL2');
+      const romBytes = await extractN64RomBuffer(rawRomBuf);
 
-      // Si WebGPU ya había tocado el <canvas>, crear uno limpio para obtener contexto WebGL2/WebGL
-      const glProbe = canvasEl.getContext('webgl2') || canvasEl.getContext('webgl');
-      if (!glProbe) {
+      // Si WebGPU intentó tocar el <canvas> antes del fallback, reemplazar por un <canvas> limpio
+      if (webgpuWasmRequested) {
         const fresh = document.createElement('canvas');
         fresh.id = 'canvas';
         fresh.tabIndex = -1;
@@ -1658,30 +2051,207 @@
         canvasResizeObserver.observe(fresh);
       }
 
-      webglModule = await import('/games/snowboard-kids/webgl-game.js');
-      await mountOrStartConfiguredWebgl(false);
-      window.Module.gameRunning = true;
-      openSetupScreen();
-      updateHud();
-      finishPreloader();
+      stageEl?.classList.add('stage-native-webgl2');
+      canvasEl.width = 640;
+      canvasEl.height = 480;
 
-      // Precarga en segundo plano del resto de las 10 pistas en Cache API para uso sin cortes en iPad/móvil
-      void (async () => {
-        for (const c of rosterData?.courses || []) {
-          if (!courseDocCache.has(c.key)) {
-            try {
-              await loadWebglCourseDoc(c.key);
-            } catch {
-              // Ignorar fallos opcionales de fondo
+      setPreloaderProgress(0.93, 'Compilando shaders Fast3D WebGL2…', 'Casi listo…', 'N64 Original · WebGL2');
+      const M = await window.createSbkMobileModule({
+        canvas: canvasEl,
+        wasmBinary: wasmBuf,
+        locateFile(path) {
+          return '/games/snowboard-kids/mobile-wasm/' + path;
+        },
+        printErr(text) {
+          if (text) console.warn('[sbk-mobile]', text);
+        },
+      });
+
+      const romPtr = M._sbk_web_get_rom_ptr();
+      const maxRomSize = M._sbk_web_get_rom_size();
+      M.HEAPU8.set(romBytes.subarray(0, Math.min(romBytes.byteLength, maxRomSize)), romPtr);
+
+      window.__sbkMobile = M;
+      window.Module.canvas = canvasEl;
+      window.Module._sbk_edu_configure = M._sbk_edu_configure;
+      window.Module._sbk_edu_submit_answer = M._sbk_edu_submit_answer;
+      window.Module._sbk_edu_reset = M._sbk_edu_reset;
+      window.Module._sbk_edu_get_status = M._sbk_edu_get_status;
+      window.Module.gameRunning = true;
+
+      window.SBKBridge?.registerEngineController({
+        configure: (cfg) => {
+          M._sbk_edu_configure(
+            cfg?.active ? 1 : 0,
+            cfg?.totalQuestions ?? 0,
+            cfg?.botDifficulty ?? 1,
+            -1,
+            cfg?.sessionId ?? 1,
+            cfg?.studentAssist ? 1 : 0,
+          );
+        },
+        submitAnswer: (seq, ok) => M._sbk_edu_submit_answer(seq, ok ? 1 : 0),
+        reset: () => M._sbk_edu_reset(),
+      });
+      window.SBKBridge?.markWasmReady();
+      window.SBKBridge?.configureWasm();
+
+      M._sbk_web_start();
+      M._sbk_web_set_skip_draw(0);
+      M._sbk_web_step_frame(0, 0, 0);
+
+      const audio = createMobileAudioPipeline(M);
+      mobileAudioUnlockHook = () => audio.unlock();
+
+      const heldKeys = new Set();
+      const onKeyDown = (ev) => {
+        if (quizDialog.open || resultsDialog.open || !guidePanel.hidden) return;
+        const tag = document.activeElement?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+        if (ev.code.startsWith('Arrow') || ev.code === 'Space') {
+          ev.preventDefault();
+        }
+        heldKeys.add(ev.code);
+        audio.unlock();
+      };
+      const onKeyUp = (ev) => {
+        heldKeys.delete(ev.code);
+      };
+      const onBlur = () => heldKeys.clear();
+      const onAnyPointer = () => audio.unlock();
+      const onVisibility = () => audio.setVisibilityPaused(document.hidden);
+
+      window.addEventListener('keydown', onKeyDown);
+      window.addEventListener('keyup', onKeyUp);
+      window.addEventListener('blur', onBlur);
+      window.addEventListener('pointerdown', onAnyPointer, { capture: true, passive: true });
+      window.addEventListener('touchstart', onAnyPointer, { capture: true, passive: true });
+      document.addEventListener('visibilitychange', onVisibility);
+
+      const hasNativeGamepads = typeof navigator.getGamepads === 'function';
+      function readN64Input() {
+        let mask = 0;
+        let axisX = 0;
+        let axisY = 0;
+
+        if (!quizDialog.open && !resultsDialog.open && guidePanel.hidden) {
+          if (heldKeys.has('ArrowLeft') || heldKeys.has('KeyA')) axisX -= 1;
+          if (heldKeys.has('ArrowRight') || heldKeys.has('KeyD')) axisX += 1;
+          if (heldKeys.has('ArrowUp') || heldKeys.has('KeyW')) axisY -= 1;
+          if (heldKeys.has('ArrowDown') || heldKeys.has('KeyS')) axisY += 1;
+          if (heldKeys.has('Space') || heldKeys.has('KeyX') || heldKeys.has('KeyK')) mask |= 0x8000;
+          if (heldKeys.has('ShiftLeft') || heldKeys.has('ShiftRight') || heldKeys.has('KeyB') || heldKeys.has('KeyJ')) mask |= 0x4000;
+          if (heldKeys.has('KeyZ') || heldKeys.has('KeyQ') || heldKeys.has('KeyL')) mask |= 0x2000;
+          if (heldKeys.has('Enter')) mask |= 0x1000;
+          if (heldKeys.has('KeyR')) mask |= 0x0010;
+          if (heldKeys.has('KeyE') || heldKeys.has('KeyC') || heldKeys.has('KeyI')) mask |= 0x0008;
+
+          const vState = virtualGamepad.readState?.();
+          const allPads = hasNativeGamepads ? Array.from(navigator.getGamepads() || []) : [];
+          if (vState && !allPads.includes(vState)) allPads.push(vState);
+
+          for (const pad of allPads) {
+            if (!pad || !pad.buttons) continue;
+            const b = pad.buttons;
+            if (b[0]?.pressed) mask |= 0x8000; // A
+            if (b[1]?.pressed || b[2]?.pressed) mask |= 0x4000; // B
+            if (b[3]?.pressed) mask |= 0x0008; // C-Up (Truco)
+            if (b[4]?.pressed) mask |= 0x0020; // L
+            if (b[5]?.pressed || b[7]?.pressed) mask |= 0x0010; // R
+            if (b[6]?.pressed || b[8]?.pressed) mask |= 0x2000; // Z
+            if (b[9]?.pressed) mask |= 0x1000; // START
+            if (b[12]?.pressed) mask |= 0x0800; // U_JPAD
+            if (b[13]?.pressed) mask |= 0x0400; // D_JPAD
+            if (b[14]?.pressed) mask |= 0x0200; // L_JPAD
+            if (b[15]?.pressed) mask |= 0x0100; // R_JPAD
+
+            if (pad.axes && pad.axes.length >= 2) {
+              const virtualDpadOnly = pad === vState && stickPointerId === null && (b[14]?.pressed || b[15]?.pressed);
+              const px = !virtualDpadOnly && Math.abs(pad.axes[0]) > 0.14 ? pad.axes[0] : 0;
+              const py = Math.abs(pad.axes[1]) > 0.14 ? pad.axes[1] : 0;
+              if (Math.hypot(px, py) > Math.hypot(axisX, axisY)) {
+                axisX = px;
+                axisY = py;
+              }
+            }
+            if (pad.axes && pad.axes.length >= 4) {
+              if (pad.axes[3] < -0.55) mask |= 0x0008;
+              if (pad.axes[3] > 0.55) mask |= 0x0004;
+              if (pad.axes[2] < -0.55) mask |= 0x0002;
+              if (pad.axes[2] > 0.55) mask |= 0x0001;
             }
           }
         }
-      })();
+
+        const clampedX = Math.max(-1, Math.min(1, axisX));
+        const clampedY = Math.max(-1, Math.min(1, axisY));
+        return {
+          buttons: mask & 0xffff,
+          sx: Math.max(-80, Math.min(80, Math.round(clampedX * 84))),
+          sy: Math.max(-80, Math.min(80, Math.round(-clampedY * 84))),
+        };
+      }
+
+      const VI_STEP_MS = 1000 / 60;
+      let lastMs = performance.now();
+      let accumulator = 0;
+      let rafId = 0;
+      let stopped = false;
+
+      const tickLoop = (nowMs) => {
+        if (stopped) return;
+        rafId = requestAnimationFrame(tickLoop);
+        if (document.hidden) {
+          lastMs = nowMs;
+          return;
+        }
+        const dt = Math.min(60, Math.max(0, nowMs - lastMs));
+        lastMs = nowMs;
+        accumulator = Math.min(VI_STEP_MS * 3.5, accumulator + dt);
+        if (accumulator < VI_STEP_MS * 0.75) {
+          return;
+        }
+
+        const steps = Math.max(1, Math.min(3, Math.floor(accumulator / VI_STEP_MS + 0.15)));
+        accumulator = Math.max(0, accumulator - steps * VI_STEP_MS);
+        const inp = readN64Input();
+        for (let s = 0; s < steps; s += 1) {
+          M._sbk_web_set_skip_draw(s < steps - 1 ? 1 : 0);
+          M._sbk_web_step_frame(inp.buttons, inp.sx, inp.sy);
+          audio.pump();
+        }
+      };
+
+      rafId = requestAnimationFrame(tickLoop);
+      webglHandle = {
+        destroy() {
+          stopped = true;
+          cancelAnimationFrame(rafId);
+          mobileAudioUnlockHook = null;
+          window.removeEventListener('keydown', onKeyDown);
+          window.removeEventListener('keyup', onKeyUp);
+          window.removeEventListener('blur', onBlur);
+          window.removeEventListener('pointerdown', onAnyPointer, { capture: true });
+          window.removeEventListener('touchstart', onAnyPointer, { capture: true });
+          document.removeEventListener('visibilitychange', onVisibility);
+          audio.destroy();
+        },
+      };
+
+      updateHud();
+      finishPreloader();
+      if (touchOverlayVisible || hasTouchInput) {
+        virtualGamepad.ensureConnected();
+        syncTouchControlsVisibility();
+      }
+      canvasEl.focus();
     } catch (err) {
+      stageEl?.classList.remove('stage-native-webgl2');
       failBoot(
-        'No se pudo inicializar ningún motor 3D compatible en este navegador (' +
-          (err instanceof Error ? err.message : 'WebGL no disponible') +
+        'No se pudo iniciar el port nativo N64 en WebGL2 (' +
+          (err instanceof Error ? err.message : 'WebGL2 no disponible') +
           ').',
+        { offerReload: true },
       );
     }
   }
@@ -1737,6 +2307,7 @@
         return;
       }
 
+      webgpuWasmRequested = true;
       const script = document.createElement('script');
       script.src = '/games/snowboard-kids/wasm/SnowboardKidsRecompiled.js';
       script.async = true;

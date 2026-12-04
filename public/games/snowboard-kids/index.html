@@ -46,8 +46,12 @@
             La primera carga descarga el mundo completo, texturas HD y shaders antes de iniciar para evitar pausas.
           </p>
           <div class="preloader-actions">
+            <input id="preloader-rom-file" type="file" accept=".z64,.n64,.v64,.zip" hidden />
+            <button id="btn-preloader-rom" type="button" class="primary-btn" hidden>
+              Seleccionar ROM (.zip / .z64)
+            </button>
             <button id="btn-switch-webgl" type="button" class="secondary-btn" hidden>
-              Cambiar a modo WebGL universal
+              Cambiar a modo WebGL2 N64
             </button>
           </div>
         </div>
@@ -129,7 +133,7 @@
             Al romper una caja de ítem o disparo, la carrera se congela y respondes una pregunta para ganar el poder; si fallas, patinas sin objeto. Completa las preguntas indicadas para cruzar la meta final.
           </p>
           <ul class="guide-list">
-            <li><strong>Carga automática:</strong> En PC/navegadores con WebGPU corre el motor N64 3D real; en iPad, iPhone y Android compatibles usa automáticamente el motor universal 3D WebGL sin descargas pesadas.</li>
+            <li><strong>Carga automática:</strong> En PC/navegadores con WebGPU corre el motor N64 3D real; en iPad, iPhone y Android ejecuta automáticamente el port nativo N64 en WebAssembly + WebGL2 con menús, tienda, pistas, físicas y audio originales.</li>
             <li><strong>Teclado PC:</strong> <code>WASD</code> mover, <code>Espacio</code> = Saltar/Aceptar, <code>Shift/B</code> = Ítem azul, <code>Q/Z</code> = Disparo rojo, <code>Enter</code> = Pausa/Continuar.</li>
             <li><strong>Celulares, iPad y mandos:</strong> Botones táctiles <code>◀</code>/<code>▶</code>, stick analógico y soporte automático para control Bluetooth/USB.</li>
           </ul>
